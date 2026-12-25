@@ -87,6 +87,11 @@ def secuencia(args, env, fin, ultimo, tmp):
             (tmp / f"crudo.{n-margen}").unlink(missing_ok=True)
 
 
+def previos_auto(radio, exacto):
+    # previos_de y prepara_estable limitan la suma de ambos radios a cuatro.
+    return int(0 < radio < 4 and not exacto)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("escena")
@@ -101,8 +106,10 @@ def main():
     parser.add_argument("--repeticiones", type=int, default=1)
     parser.add_argument("--limpiar", action="store_true", help="Open Image Denoise 2")
     parser.add_argument("--estabiliza", type=int, default=0)
-    parser.add_argument("--previos", type=int, default=0)
+    parser.add_argument("--previos", type=int)
     args = parser.parse_args()
+    if args.previos is None:
+        args.previos = previos_auto(args.estabiliza, os.environ.get("METAL_EXACTO") == "1")
     if not 1 <= args.trozos <= 4096 or args.repeticiones < 1:
         parser.error("Cantidad de instantes o repeticiones no válida")
     margen = args.estabiliza + args.previos

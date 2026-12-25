@@ -37,7 +37,7 @@ python3 metal/imagen.py vela salida/vela --fotograma 30 --limpiar --estabiliza 2
 
 The first command writes numbered PFM/PNG pairs and uses FFmpeg for 24 fps H.264 when requested. It refuses to overwrite the video. The second needs an Open Image Denoise 2 build with Metal enabled. Set `METAL_OIDN` to the full dylib path if the library is outside the loader search path and Homebrew prefix. The denoiser shares the Metal command queue and image buffer. With cleaning enabled, the PFM contains the filtered result.
 
-`--estabiliza` enables cleaning and combines that many neighbors on each side after denoising. `--previos` adds neighbors before denoising. Both default to zero and their sum can be at most four. The exporter samples the neighboring poses at the same shutter phase, extrapolates across cuts and records shot IDs for the temporal pass. In a sequence, adjacent outputs reuse snapshots, unfiltered image planes and motion data in a temporary directory. Frames leave the cache as the window advances. Repetitions for timing still retrace each frame.
+`--estabiliza` enables cleaning and combines that many neighbors on each side after denoising. `--previos` adds neighbors before denoising. Stabilization is off by default. With stabilization enabled, the CLI follows Retina's automatic choice of one pre-denoising neighbor per side in normal mode and zero in exact mode. The combined radius cannot exceed four. Pass `--previos 0` to disable the first stage. The exporter samples the neighboring poses at the same shutter phase, extrapolates across cuts and records shot IDs for the temporal pass. In a sequence, adjacent outputs reuse snapshots, unfiltered image planes and motion data in a temporary directory. Frames leave the cache as the window advances. Repetitions for timing still retrace each frame.
 
 The [live session](SESSION.md) supports the existing Node client and JSON protocol. It retains a Blood scene and caches linear frames for regrading. The launcher runs a separate Metal process per render.
 
@@ -96,6 +96,22 @@ python3 metal/prueba_mac.py --feria --oidn
 ```
 
 Omit `--oidn` if Open Image Denoise is unavailable. The suite exercises native textures, both hair paths, caustics, adaptive sampling, interleaved shutter and deformed meshes. The optional tests cover isolated highlights, both temporal cleaning orders and a sequence compared to an independently traced frame. `--feria` runs each of the seven Fair centers four times at width 512, four shutter steps, four samples per step and no denoising. The CSV at `salida/metal/pruebas/tiempos.csv` reports the median of runs 2–4 for each timing and the full wall time including export and all four runs. Each run opens a new process. Supply `--referencias DIR` with matching linear PFM files named `ojos.pfm`, `cristal.pfm`, `pelo.pfm`, `piel.pfm`, `texturas.pfm`, `humo.pfm` and `todo.pfm` to print errors. These diagnostics complement the upstream Fair benchmark.
+
+## Paired Vulkan and Metal checks
+
+Use the same source revision on both systems, with the Vulkan Fair executable and shaders built on one and the Metal host and exporter on the other. Run each command from the repository root with a fresh output directory. The comparison command needs NumPy and Pillow and reads both directories.
+
+```sh
+python3 metal/paridad.py vulkan salida/feria-vk
+python3 metal/paridad.py metal salida/feria-metal
+python3 metal/paridad.py compara salida/feria-vk salida/feria-metal
+```
+
+Run `python3 metal/prueba_paridad.py` to verify the comparison with synthetic frames, including a known brightness pulse and mismatched inputs.
+
+The two runs trace five consecutive frames around each of seven shot centers at width 512, four shutter steps, four samples per step, glass multiplier eight and seed zero. They use guiding, roulette, automatic texture selection and a 16-pixel cache. Vulkan uses its compute path and selects the hair representation on the device. If it uses swept spheres, add `--curvas` to both commands to record that choice and enable curves on Metal. The script cannot detect that device choice. Add `--limpiar --radio 3` on both systems for stabilized output. Use `--semilla` to repeat with another seed.
+
+Each run records logs, wall time per five-frame strip, shared source and settings, and PNG checksums in the output directory. The comparison rejects differing settings, mismatched sources and modified images. It reports mean absolute RGB error and the 99.9th percentile at the center, mean and worst frame-average errors over the strip, and each renderer's flicker using the second difference from `benchmark/feria.py`. Units are 8-bit display values. Different GPUs and process lifetimes make the wall times unsuitable for a backend speed ratio. These metrics have no built-in pass threshold.
 
 ## Boundaries
 

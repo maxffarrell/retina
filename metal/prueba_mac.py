@@ -72,7 +72,7 @@ def main():
         serie = destino / "secuencia"
         tiempos, _ = ejecuta("rapido", serie, "--fotograma", 0, "--hasta", 2,
                               "--estabiliza", 1, "--ancho", 128, "--trozos", 2)
-        if len(tiempos) != 4:
+        if len(tiempos) != 5:
             raise ValueError("Se volvieron a trazar los vecinos de la secuencia")
         for n in range(3):
             comprueba(serie / f"{n:05d}")

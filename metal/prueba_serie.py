@@ -71,6 +71,8 @@ def prueba(tmp):
 
 
 def ventana(tmp):
+    assert [imagen.previos_auto(i, False) for i in range(5)] == [0, 1, 1, 1, 0]
+    assert not any(imagen.previos_auto(i, True) for i in range(5))
     # Tres centros con radio uno en el borde inicial. Cuatro fotogramas
     # distintos y ocho usos, con una sola exportación y trazado de cada uno.
     args = SimpleNamespace(fotograma=0, hasta=2, salida=tmp/"salida", estabiliza=1,
