@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <stdexcept>
 #include <vector>
+#include "texturas_plan.hpp"
 
 struct Cabecera {
     uint32_t magic, opciones, n_objetos, n_materiales;
@@ -22,6 +23,7 @@ static_assert(sizeof(Cabecera) == 64 && sizeof(Objeto) == 64);
 struct Malla {
     uint64_t verts, indices;
     uint32_t vertices, triangulos;
+    bool curvas = false;
 };
 struct Revelado {
     float resplandor = .04f, exposicion = 0, contraste = 1.1f, saturacion = 1.1f, vineta = .3f, grano = .012f;
@@ -30,8 +32,31 @@ struct Revelado {
     uint32_t detalle = 1;
 };
 static_assert(sizeof(Revelado) == 48);
+struct Piel {
+    uint64_t reposo, pesos, huesos, salida, formas, cuanto;
+    uint32_t n, n_formas;
+    float escala;
+    uint32_t n_huesos; // relleno del bloque P, solo para validar en CPU
+};
+static_assert(sizeof(Piel) == 64 && offsetof(Piel, escala) == 56);
 struct Escena {
+    std::vector<Piel> piel;
     Revelado revelado;
+    DatosFotos fotos;
+    uint32_t toma = 0, fases = 1, partes = 1;
+    float obturador = 0;
+    std::vector<uint32_t> baldosas;
+    uint32_t turnos() const { return fases + uint32_t(!baldosas.empty()); }
+    uint32_t ronda(uint32_t envio) const {
+        if (envio % turnos() == fases) return 22;
+        uint32_t k = envio / turnos() * fases + envio % turnos();
+        if (fases == 4) return 18 + ((k ^ (k >> 2)) & 3);
+        return fases == 2 ? 16 + (k & 1) : 0;
+    }
+    bool central(uint32_t envio) const {
+        if (envio % turnos() == fases) return envio / turnos() == trozos / 2;
+        return envio / turnos() * fases + envio % turnos() == (trozos * fases) / 2;
+    }
     uint32_t n_cristales, causticas, semilla;
     uint64_t cristales;
     Cabecera cab;
@@ -40,7 +65,7 @@ struct Escena {
     uint32_t ancho, alto, muestras, trozos, cristal, reparto, paso, semilla_pixel;
 
     bool siguiente(const Escena& otra) const {
-        return paso && otra.paso == paso+1 && trozos == otra.trozos &&
+        return partes == otra.partes && fases == otra.fases && baldosas == otra.baldosas && paso && otra.paso == paso+1 && trozos == otra.trozos &&
                ancho == otra.ancho && alto == otra.alto && muestras == otra.muestras &&
                cristal == otra.cristal && reparto == otra.reparto && semilla_pixel == otra.semilla_pixel &&
                revelado.detalle == otra.revelado.detalle && revelado.fotograma == otra.revelado.fotograma &&
@@ -74,7 +99,7 @@ inline Escena analiza(const void* blob, size_t bytes) {
     std::memcpy(&c, p, sizeof c);
     exige(c.magic == 0x314d5452 && c.total_bytes == bytes, "Versión o tamaño RTM1 incorrectos");
     exige(c.n_objetos && c.n_objetos <= 0x1000000 && c.n_materiales && c.n_mallas, "Escena vacía o demasiado grande");
-    exige(!(c.opciones & 1024u), "La toma requiere imágenes Vulkan");
+    exige(!(c.opciones & 1024u) || (c.opciones & 1u), "Faltan los mapas");
     auto rango = [&](uint64_t pos, uint64_t n, uint64_t paso) {
         exige(pos >= 400 && !(pos % 4) && pos <= bytes && n <= (bytes - pos) / paso, "Tabla RTM1 fuera de rango");
     };
@@ -96,17 +121,71 @@ inline Escena analiza(const void* blob, size_t bytes) {
     e.ancho = u32(t+128);
     e.alto = u32(t+132);
     e.muestras = u32(t+140);
-    e.trozos = u32(t+164);
+    e.partes = 1 + u32(t+332);
+    exige(e.partes && e.partes <= 65536 && !(u32(t+164) % e.partes), "Pasadas incorrectas");
+    e.trozos = u32(t+164) / e.partes;
     exige(e.ancho && e.alto && uint64_t(e.ancho)*e.alto <= UINT32_MAX, "Resolución incorrecta");
     e.paso = u32(t+328);
     e.semilla_pixel = u32(t+144);
-    exige(e.paso <= e.trozos, "Instante fuera del obturador");
+    uint64_t reloj;
+    std::memcpy(&reloj, p+t, 8);
+    if (reloj) {
+        rango(reloj, 1, 16);
+        e.toma = u32(reloj);
+        std::memcpy(&e.obturador, p+reloj+4, 4);
+        e.fases = u32(reloj+8);
+        exige(e.fases == 1 || e.fases == 2 || e.fases == 4, "Número de fases incorrecto");
+        auto n = u32(reloj+12);
+        if (n) {
+            exige(e.fases > 1 && n == ((e.ancho+63ull)/64)*((e.alto+63ull)/64), "Mapa de posturas incorrecto");
+            rango(reloj+16, n, 4);
+            e.baldosas.resize(n);
+            std::memcpy(e.baldosas.data(), p+reloj+16, 4ull*n);
+        }
+    }
+    if (c.opciones & 1024u) {
+        auto campo = reloj + 16 + 4*e.baldosas.size();
+        rango(campo, 1, 8);
+        uint64_t tabla;
+        std::memcpy(&tabla, p+campo, 8);
+        e.fotos = analiza_fotos(blob, bytes, tabla);
+    }
+    if (reloj) {
+        auto campo = reloj + 16 + 4*e.baldosas.size() + (e.fotos.empty() ? 0 : 8);
+        rango(campo, 1, 8);
+        uint64_t n;
+        std::memcpy(&n, p + campo, 8);
+        exige(n <= c.n_mallas, "Número de deformaciones incorrecto");
+        rango(campo+8, n, sizeof(Piel));
+        e.piel.resize(n);
+        if (n) std::memcpy(e.piel.data(), p+campo+8, n*sizeof(Piel));
+        for (auto& m : e.piel) {
+            exige(m.n && (m.pesos || m.n_formas) && m.reposo != m.salida, "Deformación incorrecta");
+            rango(m.reposo, m.n, 32);
+            rango(m.salida, m.n, 32);
+            if (m.pesos) {
+                rango(m.pesos, m.n, 8);
+                rango(m.huesos, m.n_huesos, 48);
+                for (uint64_t j = 0; j < m.n; ++j) {
+                    uint32_t ids = u32(m.pesos+8*j);
+                    for (unsigned k = 0; k < 32; k += 8)
+                        exige(((ids >> k) & 255) < m.n_huesos, "Hueso inexistente");
+                }
+            }
+            if (m.n_formas) {
+                exige(uint64_t(m.n)*m.n_formas <= UINT32_MAX, "Demasiadas expresiones");
+                rango(m.formas, uint64_t(m.n)*m.n_formas, 12);
+                rango(m.cuanto, m.n_formas, 4);
+            }
+        }
+    }
+    exige(e.trozos <= 4096 && e.paso <= e.trozos * e.turnos(), "Instante fuera del obturador");
     e.cristal = u32(t+304);
     e.reparto = u32(t+308);
     exige(e.reparto && e.reparto <= 16 && (e.reparto == 1 || std::max(e.ancho,e.alto) <= 32768),
           "Reparto fuera de rango");
     exige(!u32(t+136) && !u32(t+160) && e.muestras && e.trozos &&
-          uint64_t(e.muestras)*e.trozos <= UINT32_MAX / std::max(e.cristal, e.reparto), "Muestreo no admitido");
+          uint64_t(e.muestras)*u32(t+164) <= UINT32_MAX / std::max(e.cristal, e.reparto), "Muestreo no admitido");
     exige(c.n_materiales == u32(t+172), "Número de materiales incorrecto");
     const auto inst = enlace(t+8, c.n_objetos, 48);
     const auto mats = enlace(t+16, c.n_materiales, 112 + (c.opciones & 1 ? 56 : 0) + (c.opciones & 2 ? 8 : 0));
@@ -116,6 +195,9 @@ inline Escena analiza(const void* blob, size_t bytes) {
         auto d = e.revelado.detalle;
         exige(d && d <= 4 && !(e.ancho%d) && !(e.alto%d), "Detalle incorrecto");
     }
+    if (e.fases > 1)
+        exige(e.paso && e.reparto == 1 && e.cristal == 1 && e.revelado.detalle == 2 &&
+              (c.opciones & (1u<<21)), "Entrelazado incompatible");
     if (c.opciones & (1u<<28)) {
         const auto cfg = c.reservado2 + sizeof(Revelado);
         rango(cfg, 1, 16);
@@ -146,7 +228,17 @@ inline Escena analiza(const void* blob, size_t bytes) {
     if (c.opciones & 1) {
         for (uint64_t i = 0; i < c.n_materiales; ++i) {
             auto mapa = mats + 112ull*c.n_materiales + i*56;
-            for (auto k : {0, 8, 16, 24, 40}) enlace(mapa+k, 1, 16, true);
+            for (auto k : {0, 8, 16, 24, 40}) {
+                // La alta precisión sigue usando una dirección, incluso con muestreo nativo.
+                uint32_t modo = k == 40 ? u32(mapa+52) >> 4 : u32(mapa+36) >> (17+3*(k/8));
+                if (e.fotos.empty() || (modo & 3) == 2) {
+                    enlace(mapa+k, 1, 16, true);
+                } else {
+                    uint64_t id;
+                    std::memcpy(&id, p + mapa+k, 8);
+                    valida_capa(e.fotos, id);
+                }
+            }
         }
     }
     rango(c.vk_offset, c.n_objetos, 64);
@@ -163,7 +255,8 @@ inline Escena analiza(const void* blob, size_t bytes) {
         const auto a = inst + i*48;
         auto v = enlace(a, nv, 32);
         enlace(a+8, nv, 32);
-        auto ix = enlace(a+16, nt, 12);
+        bool curva = (c.opciones & (64u | 128u)) == 64u && u32(a+36) == 0xfffffffeu;
+        auto ix = enlace(a+16, nt, curva ? 4 : 12);
         auto ids = enlace(a+24, nt, 4, true);
         enlace(a+40, nv, 8, true);
         exige(u32(a+32) < c.n_materiales, "Material incorrecto");
@@ -171,11 +264,11 @@ inline Escena analiza(const void* blob, size_t bytes) {
             exige(u32(ids + k*4) < c.n_materiales, "Material de triángulo incorrecto");
         auto& m = e.mallas[o.malla];
         if (!m.vertices) {
-            for (uint64_t k = 0; k < 3ull*nt; ++k)
-                exige(u32(ix + k*4) < nv, "Índice de vértice incorrecto");
-            m = {v, ix, nv, nt};
+            for (uint64_t k = 0; k < (curva ? nt : 3ull*nt); ++k)
+                exige(u32(ix + k*4) < nv - uint32_t(curva), "Índice de vértice incorrecto");
+            m = {v, ix, nv, nt, curva};
         } else {
-            exige(m.verts == v && m.indices == ix, "Geometrías distintas comparten identificador");
+            exige(m.verts == v && m.indices == ix && m.curvas == curva, "Geometrías distintas comparten identificador");
         }
     }
     // Metal no admite un BLAS vacío para las mallas sin instancias.

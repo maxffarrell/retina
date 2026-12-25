@@ -1,0 +1,52 @@
+// Mismos lotes, niveles, canales y descriptores vista/capa que en imagenes.blood.
+namespace motor
+
+priv fn fotos_metal(mut b: Vec<u8>, e: Escena, modo: FiltroImagenes = .Automatico) -> (Vec<ImagenGpu>, u64)
+needs { std.tasks.Tasks } fails { motor.gpu.Error } {
+    let plan = plan_fotos(e, modo)?
+    if plan.lotes.len() == 0 { return (imagenes_metal(mut b, e)?, 0) }
+    let dirs = plan.imagenes
+    // Los mapas de alta precisión siempre se leen por dirección, incluso
+    // cuando el resto de los mapas usa el muestreador de la gráfica.
+    for i in 0..e.originales.len() {
+        dirs[i + 1].alta = enteros_metal(mut b, e.originales[i].datos)
+    }
+
+    let color = false
+    for lote in plan.lotes { if lote.formato == motor.gpu.COLOR_SRGB { color = true } }
+    let srgb: Vec<u32> = if color { tabla_srgb() } else { [] }
+    let listas: Vec<u64> = []
+    for k in 0..plan.lotes.len() {
+        let lote = plan.lotes[k]
+        let capas: Vec<u64> = []
+        // El mismo orden que capa() en plan_fotos, sin tocar los identificadores.
+        for i in 1..dirs.len() {
+            let d = dirs[i]
+            for id in [d.color, d.datos, d.originales, d.asociados] {
+                if id == 0 || (id & 255) != k { continue }
+                assert ((id >> 8) & 255) == capas.len()
+                let foto = e.imagenes[i - 1]
+                let p = if lote.solo_base {
+                    nivel_original(foto, id == d.asociados, false)
+                } else {
+                    empaqueta_capa(foto, lote.formato, srgb)
+                }
+                capas.push(enteros_metal(mut b, p))
+            }
+        }
+        assert capas.len() == lote.capas.to_u64()
+        listas.push(alinea_metal(mut b))
+        for direccion in capas { b.push_u64_le(direccion) }
+    }
+    // Todas las posiciones son absolutas desde el comienzo de la instantánea.
+    let tabla = alinea_metal(mut b)
+    b.push_u32_le(plan.lotes.len().to_u32())
+    b.push_u32_le(0)
+    for k in 0..plan.lotes.len() {
+        let lote = plan.lotes[k]
+        for x in [lote.w, lote.h, lote.bordes, lote.capas, lote.formato] { b.push_u32_le(x) }
+        b.push_u32_le(if lote.solo_base { 1u32 } else { 0 })
+        b.push_u64_le(listas[k])
+    }
+    (dirs, tabla)
+}

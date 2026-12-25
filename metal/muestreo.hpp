@@ -7,7 +7,7 @@
 struct Muestreo {
     uint32_t ancho, alto, trozos, zx, zy, bx, by, exponente = 19, rondas;
     size_t filas, cola, guia, ruleta, cache;
-    explicit Muestreo(const Escena &e) : ancho(e.ancho), alto(e.alto), trozos(e.trozos) {
+    explicit Muestreo(const Escena &e) : ancho(e.ancho), alto(e.alto), trozos(e.trozos*e.partes) {
         auto grupos = [](uint32_t n, uint32_t lado) { return 1u + (n - 1u) / lado; };
         zx = grupos(ancho, 16); zy = grupos(alto, 16);
         bx = grupos(ancho, 8); by = grupos(alto, 8);

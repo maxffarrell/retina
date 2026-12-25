@@ -21,7 +21,7 @@ struct Causticas {
     }
 
     double lanza(id<MTLCommandQueue> cola, Bufer datos, Acel escena,
-                 NSArray<Acel>* mallas, Parametros& p) const {
+                 NSArray<Acel>* mallas, Parametros& p, const Texturas& fotos) const {
         if (!mapa) return 0;
         std::memset(mapa.contents, 0, cabezas);
         p.fotones = mapa.gpuAddress;
@@ -32,6 +32,7 @@ struct Causticas {
         auto cod = [orden computeCommandEncoder];
         if (!cod) falla("No se pudo abrir el codificador de fotones");
         [cod setComputePipelineState:programa];
+        fotos.vincula(cod);
         [cod setBytes:&l length:sizeof l atIndex:0];
         [cod setAccelerationStructure:escena atBufferIndex:1];
         for (Acel malla in mallas) [cod useResource:malla usage:MTLResourceUsageRead];

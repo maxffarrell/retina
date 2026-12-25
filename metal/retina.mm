@@ -7,6 +7,9 @@
 #include "pasos.hpp"
 
 #include "escena.hpp"
+#include "temporal_plan.hpp"
+#include "limpia.hpp"
+#include "pfm.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cmath>
@@ -40,6 +43,8 @@ static_assert(offsetof(Parametros, cantidad) == 72 && sizeof(Parametros) == 80);
     if (!error) throw std::runtime_error(donde);
     throw std::runtime_error(std::string(donde) + " — " + error.localizedDescription.UTF8String);
 }
+
+#include "texturas.hpp"
 
 double ejecuta(Orden orden) {
     [orden commit];
@@ -76,6 +81,32 @@ Acel geometria(id<MTLCommandQueue> cola, const Escena &e, Bufer datos, NSMutable
         Orden orden = [cola commandBuffer];
         for (size_t i = lote; i < std::min(e.mallas.size(), lote + 64); ++i) {
             const Malla &m = e.mallas[i];
+            if (m.curvas) {
+                // Cada índice señala el primero de dos puntos con radio en el campo u.
+                auto c = [MTLAccelerationStructureCurveGeometryDescriptor descriptor];
+                c.controlPointBuffer = datos;
+                c.controlPointBufferOffset = m.verts;
+                c.controlPointFormat = MTLAttributeFormatFloat3;
+                c.controlPointCount = m.vertices;
+                c.controlPointStride = 32;
+                c.radiusBuffer = datos;
+                c.radiusBufferOffset = m.verts + 12;
+                c.radiusFormat = MTLAttributeFormatFloat;
+                c.radiusStride = 32;
+                c.indexBuffer = datos;
+                c.indexBufferOffset = m.indices;
+                c.indexType = MTLIndexTypeUInt32;
+                c.segmentCount = m.triangulos;
+                c.segmentControlPointCount = 2;
+                c.curveBasis = MTLCurveBasisLinear;
+                c.curveType = MTLCurveTypeRound;
+                c.curveEndCaps = MTLCurveEndCapsSphere;
+                c.opaque = YES;
+                auto desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
+                desc.geometryDescriptors = @[c];
+                [mallas addObject:construye(orden, desc)];
+                continue;
+            }
             auto tri = [MTLAccelerationStructureTriangleGeometryDescriptor descriptor];
             tri.vertexFormat = MTLAttributeFormatFloat3;
             tri.vertexStride = 32;
@@ -132,7 +163,10 @@ Acel geometria(id<MTLCommandQueue> cola, const Escena &e, Bufer datos, NSMutable
 }
 
 using Programa = id<MTLComputePipelineState>;
-Programa carga(id<MTLDevice> gpu, NSString *ruta, NSString *nombre, const Escena *e = nullptr) {
+Programa carga(id<MTLDevice> gpu, NSString *ruta, NSString *nombre, const Escena *e = nullptr,
+               bool movimiento = false, bool estable = false) {
+    if (e && !estable && !e->fotos.empty())
+        nombre = [nombre stringByReplacingOccurrencesOfString:@".metallib" withString:@"_fotos.metallib"];
     NSURL *url = [NSURL fileURLWithPath:[ruta stringByAppendingPathComponent:nombre]];
     NSError *error = nil;
     auto lib = [gpu newLibraryWithURL:url error:&error];
@@ -140,9 +174,9 @@ Programa carga(id<MTLDevice> gpu, NSString *ruta, NSString *nombre, const Escena
     id<MTLFunction> fn;
     if (e) {
         auto opciones = [MTLFunctionConstantValues new];
-        uint32_t luces = uint32_t(e->cab.reservado1);
+        uint32_t segunda = estable ? e->revelado.detalle : uint32_t(e->cab.reservado1);
         [opciones setConstantValue:&e->cab.opciones type:MTLDataTypeUInt atIndex:0];
-        if (e->cab.blender) [opciones setConstantValue:&luces type:MTLDataTypeUInt atIndex:1];
+        if (estable || (e->cab.blender && !movimiento)) [opciones setConstantValue:&segunda type:MTLDataTypeUInt atIndex:1];
         fn = [lib newFunctionWithName:@"main0" constantValues:opciones error:&error];
     } else {
         fn = [lib newFunctionWithName:@"main0"];
@@ -199,16 +233,55 @@ Bufer lee(id<MTLDevice> gpu, const std::string& entrada) {
     return datos;
 }
 
-void render(const char *entrada, const char *salida, const char *directorio, const char *png) {
-    id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
-    if (!gpu.supportsRaytracing || ![gpu supportsFamily:MTLGPUFamilyMetal3])
-        falla("Hace falta una GPU con Metal 3 y trazado de rayos");
-    auto cola = [gpu newCommandQueue];
-    if (!cola) falla("No se pudo crear la cola de Metal");
-    Bufer datos = lee(gpu, entrada);
-    Escena e = analiza(datos.contents, datos.length);
-    if (e.paso > 1) falla("Falta el primer instante");
-    auto ruta = [NSString stringWithUTF8String:directorio];
+// Piel y expresiones antes de construir los BLAS y antes de leer una
+// postura vecina. El mismo búfer contiene las entradas y la salida separadas.
+void dobla(id<MTLCommandQueue> cola, NSString* ruta, const Escena& e, Bufer datos) {
+    if (e.piel.empty()) return;
+    auto programa = carga(cola.device, ruta, @"piel.metallib");
+    Orden orden = [cola commandBuffer];
+    auto cod = [orden computeCommandEncoder];
+    if (!cod) falla("No se pudo abrir el codificador de piel");
+    [cod setComputePipelineState:programa];
+    [cod useResource:datos usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    for (auto p : e.piel) {
+        for (auto d : {&p.reposo, &p.pesos, &p.huesos, &p.salida, &p.formas, &p.cuanto})
+            if (*d) *d += datos.gpuAddress;
+        [cod setBytes:&p length:sizeof p atIndex:0];
+        [cod dispatchThreads:MTLSizeMake(p.n, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(std::min<NSUInteger>(64, programa.maxTotalThreadsPerThreadgroup), 1, 1)];
+    }
+    [cod endEncoding];
+    ejecuta(orden);
+}
+
+#include "temporal.hpp"
+
+void corrige_diagonales(id<MTLCommandQueue> cola, NSString* ruta, const Escena& e, Bufer planos, Bufer mapa) {
+    auto programa = carga(cola.device, ruta, @"revelado.metallib");
+    ParametrosRevelado p{planos.gpuAddress, mapa.gpuAddress, 0, {e.ancho, e.alto},
+                          {e.ancho/2, e.alto/2}, 3, e.revelado};
+    Orden orden = [cola commandBuffer];
+    auto cod = [orden computeCommandEncoder];
+    if (!cod) falla("No se pudo corregir el entrelazado");
+    [cod setComputePipelineState:programa];
+    [cod setBytes:&p length:sizeof p atIndex:0];
+    [cod useResource:planos usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+    if (mapa) [cod useResource:mapa usage:MTLResourceUsageRead];
+    [cod dispatchThreads:MTLSizeMake(p.ra.ancho, p.ra.alto, 1) threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+    [cod endEncoding];
+    ejecuta(orden);
+}
+
+void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada, Escena& e,
+           Bufer datos, Bufer planos, Temporal* temporal, Limpiador* limpia) {
+    auto gpu = cola.device;
+    size_t plano = size_t(e.ancho)*e.alto*12;
+    uint64_t base = planos.gpuAddress;
+    Bufer mapa = nil;
+    if (!e.baldosas.empty()) {
+        mapa = reserva(gpu, e.baldosas.size()*4);
+        std::memcpy(mapa.contents, e.baldosas.data(), mapa.length);
+    }
     auto programa = carga(gpu, ruta, e.cab.blender ? @"trazador_luces.metallib" : @"trazador.metallib", &e);
     Muestreo m(e);
     Programa pr = m.ruleta ? carga(gpu, ruta, @"ruleta.metallib") : nil;
@@ -220,17 +293,13 @@ void render(const char *entrada, const char *salida, const char *directorio, con
     Bufer guia = pg ? reserva(gpu, m.guia) : nil;
     Bufer cache = pc ? reserva(gpu, m.cache) : nil;
     Bufer colas[2] = {pa ? reserva(gpu, m.cola) : nil, pa ? reserva(gpu, m.cola) : nil};
-    size_t pixeles = size_t(e.ancho) * e.alto;
-    if (pixeles > gpu.maxBufferLength / 48) falla("La imagen no cabe en un búfer de Metal");
-    size_t plano = pixeles * 12;
-    Bufer planos = reserva(gpu, plano * 4);
-    uint64_t base = planos.gpuAddress;
     e.reubica(datos.contents, datos.gpuAddress, base, base + plano, base + plano * 2);
 
     for (Bufer b : {ruleta, guia, cache})
         if (b) std::memset(b.contents, 0, b.length);
     auto t0 = Reloj::now();
     NSMutableArray<Acel> *mallas = [NSMutableArray array];
+    dobla(cola, ruta, e, datos);
     Acel escena = geometria(cola, e, datos, mallas);
     auto t1 = Reloj::now();
 
@@ -248,81 +317,161 @@ void render(const char *entrada, const char *salida, const char *directorio, con
     NSUInteger alto = std::min<NSUInteger>(8, programa.maxTotalThreadsPerThreadgroup / ancho);
     auto grupo = MTLSizeMake(ancho, alto, 1);
     double gpu_ms = 0;
-    for (uint32_t trozo = 0; trozo < e.trozos; ++trozo) @autoreleasepool {
+    for (uint32_t envio = 0; envio < e.trozos*e.turnos(); ++envio) @autoreleasepool {
+
         // Con posturas distintas se sustituyen las tablas y la aceleración.
         // Los planos y el aprendizaje siguen vivos durante toda la exposición.
-        if (trozo && e.paso) {
-            datos = lee(gpu, std::string(entrada) + "." + std::to_string(trozo));
+        if (envio && e.paso) {
+            datos = lee(gpu, entrada + "." + std::to_string(envio));
             Escena nueva = analiza(datos.contents, datos.length);
             if (!e.siguiente(nueva)) falla("Instantes incompatibles o desordenados");
             e = std::move(nueva);
             e.reubica(datos.contents, datos.gpuAddress, base, base + plano, base + plano * 2);
             mallas = [NSMutableArray array];
+            dobla(cola, ruta, e, datos);
             escena = geometria(cola, e, datos, mallas);
         }
         auto toma = static_cast<char *>(datos.contents) + 64;
         p.toma = datos.gpuAddress + 64;
+        Texturas fotos(gpu, e, datos);
         Causticas luz(gpu, e, ruta);
         p.fotones = 0;
         p.cantidad = 0;
-        uint32_t muestra = trozo * e.muestras;
-        std::memcpy(toma + 136, &muestra, 4);
-        std::memcpy(toma + 160, &trozo, 4);
-        gpu_ms += luz.lanza(cola, datos, escena, mallas, p);
-        for (size_t y = 0; y < e.alto; y += m.filas) @autoreleasepool {
-            p.desde[1] = uint32_t(y);
-            for (p.ronda = 0; p.ronda < m.rondas; ++p.ronda) {
-                Bufer anterior = p.ronda ? colas[(p.ronda - 1) & 1] : nil;
-                Bufer nueva = p.ronda + 1 < m.rondas ? colas[p.ronda & 1] : nil;
-                if (anterior && !static_cast<uint32_t *>(anterior.contents)[0]) break;
-                if (nueva) {
-                    const uint32_t vacia[] = {0, 1, 1, 0};
-                    std::memcpy(nueva.contents, vacia, sizeof vacia);
+        const uint32_t ronda = e.ronda(envio);
+        for (uint32_t parte = 0; parte < e.partes; ++parte) @autoreleasepool {
+            const uint32_t trozo = envio / e.turnos() * e.partes + parte;
+            uint32_t muestra = trozo * e.muestras;
+            std::memcpy(toma + 136, &muestra, 4);
+            std::memcpy(toma + 160, &trozo, 4);
+            gpu_ms += luz.lanza(cola, datos, escena, mallas, p, fotos);
+            const size_t w = ronda && ronda != 22 ? e.ancho/2 : e.ancho;
+            const size_t h = ronda >= 18 && ronda < 22 ? e.alto/2 : e.alto;
+            for (size_t y = 0; y < h; y += m.filas) @autoreleasepool {
+                p.desde[1] = uint32_t(y);
+                for (uint32_t r = 0; r < m.rondas; ++r) {
+                    p.ronda = ronda + r;
+                    Bufer anterior = r ? colas[(r - 1) & 1] : nil;
+                    Bufer nueva = p.ronda + 1 < m.rondas ? colas[p.ronda & 1] : nil;
+                    if (anterior && !static_cast<uint32_t *>(anterior.contents)[0]) break;
+                    if (nueva) {
+                        const uint32_t vacia[] = {0, 1, 1, 0};
+                        std::memcpy(nueva.contents, vacia, sizeof vacia);
+                    }
+                    p.cola_in = mapa ? mapa.gpuAddress : anterior.gpuAddress;
+                    p.cola_out = nueva.gpuAddress;
+                    Orden orden = [cola commandBuffer];
+                    auto cod = [orden computeCommandEncoder];
+                    if (!cod) falla("No se pudo abrir el codificador del trazador");
+                    [cod setComputePipelineState:programa];
+                    [cod setBytes:&p length:sizeof p atIndex:0];
+                    [cod setAccelerationStructure:escena atBufferIndex:1];
+                    luz.usa(cod);
+                    fotos.vincula(cod);
+                    if (mapa) [cod useResource:mapa usage:MTLResourceUsageRead];
+                    for (Acel malla in mallas) [cod useResource:malla usage:MTLResourceUsageRead];
+                    [cod useResource:datos usage:MTLResourceUsageRead];
+                    for (Bufer b : {planos, guia, ruleta, cache, nueva})
+                        if (b) [cod useResource:b usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+                    if (anterior) {
+                        [cod useResource:anterior usage:MTLResourceUsageRead];
+                        [cod dispatchThreadgroupsWithIndirectBuffer:anterior indirectBufferOffset:0
+                            threadsPerThreadgroup:grupo];
+                    } else {
+                        [cod dispatchThreads:MTLSizeMake(w, std::min(m.filas, h - y), 1)
+                            threadsPerThreadgroup:grupo];
+                    }
+                    [cod endEncoding];
+                    gpu_ms += ejecuta(orden);
                 }
-                p.cola_in = anterior.gpuAddress;
-                p.cola_out = nueva.gpuAddress;
-                Orden orden = [cola commandBuffer];
-                auto cod = [orden computeCommandEncoder];
-                if (!cod) falla("No se pudo abrir el codificador del trazador");
-                [cod setComputePipelineState:programa];
-                [cod setBytes:&p length:sizeof p atIndex:0];
-                [cod setAccelerationStructure:escena atBufferIndex:1];
-                luz.usa(cod);
-                for (Acel malla in mallas) [cod useResource:malla usage:MTLResourceUsageRead];
-                [cod useResource:datos usage:MTLResourceUsageRead];
-                for (Bufer b : {planos, guia, ruleta, cache, nueva})
-                    if (b) [cod useResource:b usage:MTLResourceUsageRead | MTLResourceUsageWrite];
-                if (anterior) {
-                    [cod useResource:anterior usage:MTLResourceUsageRead];
-                    [cod dispatchThreadgroupsWithIndirectBuffer:anterior indirectBufferOffset:0
-                        threadsPerThreadgroup:grupo];
-                } else {
-                    [cod dispatchThreads:MTLSizeMake(e.ancho, std::min(m.filas, e.alto - y), 1)
-                        threadsPerThreadgroup:grupo];
-                }
-                [cod endEncoding];
-                gpu_ms += ejecuta(orden);
             }
+            if ((envio+1) % e.turnos()) continue;
+            if (trozo + 1 == m.trozos) continue;
+            if (pa) gpu_ms += actualiza(cola, pa, planos, {p.toma, 0, 0, e.ancho, e.alto},
+                                        MTLSizeMake(m.zx, m.zy, 1), MTLSizeMake(8, 8, 1), datos);
+            if (m.actualiza_ruleta(trozo))
+                gpu_ms += actualiza(cola, pr, ruleta, {p.ruleta, e.ancho, e.alto, trozo, 0},
+                                    MTLSizeMake((m.bx + 7) / 8, (m.by + 7) / 8, 1), MTLSizeMake(8, 8, 1));
+            if (m.actualiza_guia(trozo))
+                gpu_ms += actualiza(cola, pg, guia, {p.guia, m.zx, m.zy, uint32_t(trozo == 0), 0},
+                                    MTLSizeMake(m.zx, m.zy, 1), MTLSizeMake(16, 16, 1));
+            if (pc && parte + 1 == e.partes) gpu_ms += actualiza(cola, pc, cache, {p.cache, 1u << m.exponente, 0, 0, 0},
+                                        MTLSizeMake((1u << m.exponente) / 256, 1, 1), MTLSizeMake(256, 1, 1));
         }
-        if (trozo + 1 == e.trozos) break;
-        if (pa) gpu_ms += actualiza(cola, pa, planos, {p.toma, 0, 0, e.ancho, e.alto},
-                                    MTLSizeMake(m.zx, m.zy, 1), MTLSizeMake(8, 8, 1), datos);
-        if (m.actualiza_ruleta(trozo))
-            gpu_ms += actualiza(cola, pr, ruleta, {p.ruleta, e.ancho, e.alto, trozo, 0},
-                                MTLSizeMake((m.bx + 7) / 8, (m.by + 7) / 8, 1), MTLSizeMake(8, 8, 1));
-        if (m.actualiza_guia(trozo))
-            gpu_ms += actualiza(cola, pg, guia, {p.guia, m.zx, m.zy, uint32_t(trozo == 0), 0},
-                                MTLSizeMake(m.zx, m.zy, 1), MTLSizeMake(16, 16, 1));
-        if (pc) gpu_ms += actualiza(cola, pc, cache, {p.cache, 1u << m.exponente, 0, 0, 0},
-                                    MTLSizeMake((1u << m.exponente) / 256, 1, 1), MTLSizeMake(256, 1, 1));
+        if (temporal && e.central(envio)) {
+            const auto archivo = envio ? entrada + "." + std::to_string(envio) : entrada;
+            temporal->movimiento(e, datos, escena, mallas, fotos, archivo+".antes", archivo+".despues",
+                                 e.fases, mapa, ronda == 22);
+        }
     }
     auto t2 = Reloj::now();
-    escribe_pfm(salida, e, static_cast<const float *>(planos.contents));
-    if (png) revela(cola, e, planos, ruta, png);
+    if (limpia && e.fases == 2) corrige_diagonales(cola, ruta, e, planos, mapa);
+    if (temporal) temporal->guarda(e, planos, *limpia, datos);
+    else if (limpia) limpia->pasa();
     using Ms = std::chrono::duration<double, std::milli>;
     std::fprintf(stderr, "%s %ux%u %u x %u muestras | BLAS/TLAS inicial %.3f ms | exposición %.3f ms (GPU %.3f ms)\n",
-                 gpu.name.UTF8String, e.ancho, e.alto, e.trozos, e.muestras,
+                 gpu.name.UTF8String, e.ancho, e.alto, e.trozos, e.muestras*e.partes,
                  Ms(t1 - t0).count(), Ms(t2 - t1).count(), gpu_ms);
+}
+
+uint32_t ajuste(const char* nombre, uint32_t maximo) {
+    auto valor = std::getenv(nombre);
+    if (!valor) return 0;
+    char* fin;
+    auto n = std::strtoul(valor, &fin, 10);
+    if (fin == valor || *fin || n > maximo) falla(nombre);
+    return uint32_t(n);
+}
+
+void render(const char *entrada, const char *salida, const char *directorio, const char *png) {
+    id<MTLDevice> gpu = MTLCreateSystemDefaultDevice();
+    if (!gpu.supportsRaytracing || ![gpu supportsFamily:MTLGPUFamilyMetal3])
+        falla("Hace falta una GPU con Metal 3 y trazado de rayos");
+    auto cola = [gpu newCommandQueue];
+    if (!cola) falla("No se pudo crear la cola de Metal");
+    Bufer datos = lee(gpu, entrada);
+    Escena e = analiza(datos.contents, datos.length);
+    if (e.paso > 1) falla("Falta el primer instante");
+    auto ruta = [NSString stringWithUTF8String:directorio];
+    size_t pixeles = size_t(e.ancho) * e.alto;
+    if (pixeles > gpu.maxBufferLength / 48) falla("La imagen no cabe en un búfer de Metal");
+    size_t plano = pixeles * 12;
+    Bufer planos = reserva(gpu, plano * 4);
+    uint32_t radio = ajuste("METAL_ESTABILIZA", 4), previos = ajuste("METAL_PREVIOS", 4);
+    if (previos + radio > 4 || (previos && !radio)) falla("Ventana temporal incorrecta");
+    if (const char* archivo = std::getenv("METAL_REVELAR")) {
+        lee_pfm(archivo, e.ancho, e.alto, static_cast<float*>(planos.contents));
+    } else {
+        std::unique_ptr<Limpiador> limpia;
+        if (radio || ajuste("METAL_LIMPIAR", 1))
+            limpia = std::make_unique<Limpiador>((__bridge void*)cola, (__bridge void*)planos,
+                                                  planos.length, e.ancho, e.alto);
+        if (!radio) {
+            traza(cola, ruta, entrada, e, datos, planos, nullptr, limpia.get());
+        } else {
+            Temporal temporal(cola, ruta, radio, previos);
+            uint32_t n = e.revelado.fotograma, margen = radio + previos;
+            uint64_t fin = uint64_t(n) + margen;
+            if (std::getenv("METAL_ULTIMO")) fin = std::min<uint64_t>(fin, ajuste("METAL_ULTIMO", UINT32_MAX));
+            if (fin < n || fin >= UINT32_MAX) falla("Fin de toma incorrecto");
+            for (uint64_t j = n - std::min(n, margen); j <= fin; ++j) @autoreleasepool {
+                if (j == n) {
+                    traza(cola, ruta, entrada, e, datos, planos, &temporal, limpia.get());
+                    datos = nil;
+                } else {
+                    auto nombre = std::string(entrada) + ".f" + std::to_string(j);
+                    auto b = lee(gpu, nombre);
+                    auto vecina = analiza(b.contents, b.length);
+                    if (vecina.revelado.fotograma != j || vecina.ancho != e.ancho || vecina.alto != e.alto ||
+                        vecina.revelado.detalle != e.revelado.detalle) falla("Fotograma vecino incompatible");
+                    traza(cola, ruta, nombre, vecina, b, planos, &temporal, limpia.get());
+                }
+            }
+            temporal.junta(e, planos, *limpia);
+        }
+        if (limpia) std::memcpy(planos.contents, static_cast<char*>(planos.contents) + plano*3, plano);
+    }
+    escribe_pfm(salida, e, static_cast<const float *>(planos.contents));
+    if (png) revela(cola, e, planos, ruta, png);
 }
 } // namespace
 

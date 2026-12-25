@@ -13,7 +13,7 @@ brew install glslang spirv-tools spirv-cross
 bash metal/compila.sh
 ```
 
-The script generates MSL in `salida/metal`, builds the host and nine runtime libraries, then renders a fixed triangle twice. It checks the emitted light, sky, vertical orientation, finite values, PNG signature and byte-for-byte repeatability of the linear PFM. The off-center samples distinguish a transformed triangle from a miss. The test uses no external assets.
+The script generates MSL in `salida/metal`, builds the host and 19 runtime libraries, then renders a fixed triangle twice. It checks the emitted light, sky, vertical orientation, finite values, PNG signature and byte-for-byte repeatability of the linear PFM. The off-center samples distinguish a transformed triangle from a miss. The test uses no external assets.
 
 To build the scene exporter, put Blood 0.0.19 on PATH. It uses the repository lockfile. The script compiles a temporary copy of the package with the POSIX memory functions enabled on macOS. It adds entry points for private film setup only in that copy.
 
@@ -28,13 +28,32 @@ python3 metal/imagen.py feria salida/feria --fotograma 128 --ancho 512 --muestra
 
 Each shutter step normally gets a separate scene snapshot, with new transforms, materials, lights and posed vertices. The renderer retains accumulation and sampling tables between steps. Temporary disk use scales with scene size times step count. Use `--fija` to reuse the center pose and its acceleration structures for all steps. The camera can still move inside the shutter.
 
+### Animation, denoising and live editing
+
+```sh
+python3 metal/imagen.py rapido salida/secuencia --fotograma 0 --hasta 6 --trozos 4 --video salida/rapido.mp4
+python3 metal/imagen.py vela salida/vela --fotograma 30 --limpiar --estabiliza 2 --previos 1
+```
+
+The first command writes numbered PFM/PNG pairs and uses FFmpeg for 24 fps H.264 when requested. It refuses to overwrite the video. The second needs an Open Image Denoise 2 build with Metal enabled. Set `METAL_OIDN` to the full dylib path if the library is outside the loader search path and Homebrew prefix. The denoiser shares the Metal command queue and image buffer. With cleaning enabled, the PFM contains the filtered result.
+
+`--estabiliza` enables cleaning and combines that many neighbors on each side after denoising. `--previos` adds neighbors before denoising. Both default to zero and their sum can be at most four. The exporter samples the neighboring poses at the same shutter phase, extrapolates across cuts and records shot IDs for the temporal pass. Adjacent output frames currently recompute their windows.
+
+The [live session](SESSION.md) supports the existing Node client and JSON protocol. It retains a Blood scene and caches linear frames for regrading. The launcher runs a separate Metal process per render.
+
 ### Controls
 
-`--muestras` counts samples per step. `--trozos` defaults to one. Other optional controls use environment variables.
+`--muestras` counts samples per step. `--trozos` defaults to one. High sample counts use Retina’s equal-size batches, which can round the requested count up. For example, 257 samples at 1920 × 802 with adaptation off become 20 passes of 13. Other optional controls use environment variables.
 
 | Variable | Effect |
 | --- | --- |
-| METAL_ALTO, METAL_SEMILLA | Output height and seed |
+| METAL_ALTO, METAL_SEMILLA, METAL_SEMILLA_FIJA | Output height, seed and whether to reuse the same seed across frames |
+| METAL_FOTOS | 0 for direct filtering (default), 1 for Metal texture arrays with direct fallback, 2 to require arrays where applicable |
+| METAL_CURVAS | 1 for linear round curves with spherical caps, 0 for triangle tubes (default) |
+| METAL_ENTRELAZAR | 1 to let Retina detect fast motion at detail 2 and select two or four shutter phases |
+| METAL_OBTURADOR | Shutter percentage, default 50 |
+| METAL_FILTRO | 0 original, 1 box, 2 Gaussian, 3 Blackman-Harris |
+| METAL_REBOTES, METAL_REBOTES_HUMO, METAL_BUSCA_CIELO | Bounce limits and sky importance sampling |
 | METAL_DETALLE | Trace at 1 to 4 times the width and height |
 | METAL_CRISTAL, METAL_REPARTO | Glass and adaptive sampling multipliers from 1 to 16 |
 | METAL_GUIA, METAL_RULETA | Set to 1 for guiding or learned roulette with at least four steps |
@@ -58,11 +77,21 @@ blood pkg fetch
 bash metal/prueba_exporta.sh
 ```
 
-The first command runs C++17 layout, relocation, malformed-input, sampling and grading schedule tests. It validates SPIR-V and generates 13 MSL variants. The second script builds the exporter and loads all noise scenes, the Fair and Vela. It also checks deterministic export, four ordered shutter steps and a photon scene. These checks work on Linux without a GPU.
+The portable build runs C++17 tests for layout, relocation, error handling, scheduling, texture storage, camera cuts, denoiser calls and PFM loading. It validates SPIR-V and generates 19 MSL variants. The export tests cover all 13 noise scenes, the Fair, Vela, a generated textured GLB, animated poses, high sample counts and a photon scene. A stand-in GPU executable tests the live protocol. No GPU is required for these checks.
+
+## Mac validation
+
+After the native build and exporter checks, run the hardware tests from the repository root.
+
+```sh
+python3 metal/prueba_mac.py --feria --oidn
+```
+
+Omit `--oidn` if Open Image Denoise is unavailable. The suite exercises native textures, both hair paths, caustics, adaptive sampling, interleaved shutter and deformed meshes. The optional temporal tests cover both cleaning orders. `--feria` runs each of the seven Fair centers four times at width 512, four shutter steps, four samples per step and no denoising. The CSV at `salida/metal/pruebas/tiempos.csv` reports the median of runs 2–4 for each timing and the full wall time including export and all four runs. Each run opens a new process. Supply `--referencias DIR` with matching linear PFM files named `ojos.pfm`, `cristal.pfm`, `pelo.pfm`, `piel.pfm`, `texturas.pfm`, `humo.pfm` and `todo.pfm` to print errors. These diagnostics complement the upstream Fair benchmark.
 
 ## Boundaries
 
-- The Metal-only build copy binds the acceleration structure explicitly and uses the direct texture path. A bit test replaces an equivalent GLSL specialization expression that some glslang versions miscompile. Generated shaders check their argument indices and struct sizes. Original GLSL remains the source of the sampling, material and lighting code.
-- RTM1 is a temporary, little-endian memory image of the matching build. Its first 64 bytes describe the tables. The next 336 bytes match `Toma` in `shaders/comun.glsl`. The host checks ranges, mesh indices and sample settings, then relocates byte offsets to Metal GPU addresses. Only use trusted, locally generated snapshots. Embedded texture and shader data are not validated as a file interchange format.
-- Hair uses Retina's triangle tube fallback. Poses are baked on the CPU. There is no native swept-curve path, Vulkan image sampler, SER, interleaved hair shutter, temporal stabilization, OIDN, live session or video integration. Incompatible feature masks across shutter steps stop the render. The exporter currently exposes selected controls and films.
-- Other compute shaders translate for checking but the host does not dispatch skinning, motion vectors or temporal stabilization. No Apple hardware results or Fair performance claims are available yet.
+- Only the Metal build copy binds the acceleration structure explicitly, declares curve query support and specializes direct or array sampling. A bit test replaces an equivalent GLSL specialization expression that some glslang versions miscompile. Original GLSL remains the source of the sampling, skinning, lighting and image processing code.
+- RTM1 is a little-endian memory image for one build. Its first 64 bytes describe the tables. The next 336 match `Toma` in `shaders/comun.glsl`. The unused acceleration address points to the shutter plan, texture table reference and skinning commands. Re-export with the matching executable after updates. Only use trusted local snapshots. Range checks do not validate all embedded shader data.
+- The executable uses compute ray queries. It does not expose Vulkan ray-generation pipelines, SER or Vulkan driver caches. Metal rebuilds acceleration structures for each new pose. Region edits currently crop a full render. Live caches and Vulkan multi-plane captures have different formats. The exporter exposes selected controls and films, and rejects changing feature masks across steps.
+- Apple compiler acceptance, Metal validation, curve intersections, OIDN buffer sharing, image agreement, flicker and GPU timings still require Apple hardware. Running the portable tests alone establishes none of these.

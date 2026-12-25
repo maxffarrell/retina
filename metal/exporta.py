@@ -10,7 +10,10 @@ import tempfile
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("salida", type=Path, help="Ejecutable de salida")
+    parser.add_argument("--sesion", action="store_true", help="Prepara también el ejecutable de sesión")
     args = parser.parse_args()
+    if args.sesion and args.salida.name != "exporta":
+        parser.error("--sesion requiere que el ejecutable se llame exporta")
     args.salida.parent.mkdir(parents=True, exist_ok=True)
     metal = Path(__file__).resolve().parent
     raiz = metal.parent
@@ -27,6 +30,8 @@ def main():
         src = paquete / "src"
         shutil.copytree(raiz / "src", src)
         shutil.copy(metal / "exporta.blood", src / "motor")
+        shutil.copy(metal / "fotos.blood", src / "motor")
+        shutil.copy(metal / "sesion.blood", src / "motor")
         # Las funciones de montaje de cada corto son privadas de su espacio.
         for corto in ["feria", "ruidos", "carga", "vela"]:
             with (src / "cortos" / (corto + ".blood")).open("a", encoding="utf8") as f:
@@ -34,6 +39,10 @@ def main():
         shutil.copy(metal / "instantanea.blood", src)
         subprocess.run(["blood", "--all-errors", "build", "instantanea.main", "-o",
                         str(args.salida.resolve())], cwd=paquete, check=True)
+    if args.sesion:
+        lanzador = args.salida.with_name("sesion")
+        shutil.copy(metal / "sesion.py", lanzador)
+        lanzador.chmod(0o755)
 
 
 if __name__ == "__main__":

@@ -21,25 +21,51 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std
     if trozos > 4096 { return 2 }
     let paso: Option<u32> = .None
     if std.sys.Env.var("METAL_INSTANTE") is .Some(x) {
-        let k = std.num.parse_u64(x) ?? 4096
-        if k >= trozos.to_u64() { return 2 }
+        let k = std.num.parse_u64(x) ?? 0xFFFF_FFFF
+        if k >= 5 * trozos.to_u64() { return 2 }
         paso = .Some(k.to_u32())
     }
+    let curvas = valor("CURVAS", 0) == 1
+    let vecina = match std.sys.Env.var("METAL_VECINA") ?? "0" {
+        "-1" => -1i32
+        "1" => 1i32
+        "0" => 0i32
+        _ => return 2
+    }
+    let sesion = std.sys.Env.var("METAL_SESION") ?? ""
+    let filtro: motor.FiltroImagenes = match valor("FOTOS", 0) {
+        0 => .Directo
+        1 => .Automatico
+        2 => .Vulkan
+        _ => return 2
+    }
+    let pixel: motor.FiltroPixel = match valor("FILTRO", 0) {
+        0 => .Original
+        1 => .Caja
+        2 => .Gaussiano
+        3 => .Harris
+        _ => return 2
+    }
+    let obturador = valor("OBTURADOR", 50)
+    if obturador > 100 { return 2 }
     let a = motor.Ajustes {
+        filtro_pixel: pixel, obturador: obturador.to_f32() / 100.0,
+        rebotes: valor("REBOTES", 12), rebotes_humo: valor("REBOTES_HUMO", 1000),
+        busca_cielo: valor("BUSCA_CIELO", 1) == 1, semilla_fija: valor("SEMILLA_FIJA", 0) == 1,
         ancho: w.to_u32(), alto: valor("ALTO", (w.to_f32() / 4.78).to_u32() * 2), trozos,
-        muestras: spp.to_u32(), limpiar: false, cache: valor("CACHE", 0), filtro_imagenes: .Directo,
+        muestras: spp.to_u32(), limpiar: false, cache: valor("CACHE", 0), filtro_imagenes: filtro,
         guia: valor("GUIA", 0) == 1, ruleta: valor("RULETA", 0) == 1, semilla: valor("SEMILLA", 0),
         detalle: valor("DETALLE", 1), reparto: valor("REPARTO", 1), cristal: valor("CRISTAL", 1),
-        exacto: valor("EXACTO", 0) == 1, causticas: valor("CAUSTICAS", 0)
+        entrelazar: valor("ENTRELAZAR", 0) == 1, exacto: valor("EXACTO", 0) == 1, causticas: valor("CAUSTICAS", 0)
     }
     provide { std.Unsafe, std.tasks.PoolTasks } {
         provide { motor.nativo.Win } {
             try {
-                let datos = if args[0] == "feria" { cortos.feria.instantanea(a, n.to_u32(), paso)? }
-                            else if args[0] == "vela" { cortos.vela.instantanea(a, n.to_u32(), paso)? }
-                            else if args[0].ends_with(".glb") { cortos.carga.instantanea(args[0], a, n.to_u32(), paso)? }
-                            else { cortos.ruidos.instantanea(args[0], a, n.to_u32(), paso)? }
-                std.sys.Fs.write_atomic(args[1], datos.view_of())?
+                let datos = if args[0] == "feria" { cortos.feria.instantanea(a, n.to_u32(), paso, curvas, vecina, sesion)? }
+                            else if args[0] == "vela" { cortos.vela.instantanea(a, n.to_u32(), paso, curvas, vecina, sesion)? }
+                            else if args[0].ends_with(".glb") { cortos.carga.instantanea(args[0], a, n.to_u32(), paso, curvas, vecina, sesion)? }
+                            else { cortos.ruidos.instantanea(args[0], a, n.to_u32(), paso, curvas, vecina, sesion)? }
+                if sesion.len() == 0 { std.sys.Fs.write_atomic(args[1], datos.view_of())? }
                 0
             } catch {
                 motor.glb.Error { que } => { std.sys.Stdio.eprintln(que); 1 }

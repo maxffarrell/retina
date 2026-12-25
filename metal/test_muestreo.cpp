@@ -23,4 +23,25 @@ int main() {
     e.ancho = 16384; e.alto = 16384; e.muestras = 128;
     Muestreo d(e);
     assert(d.exponente == 23 && d.filas == 2 && d.cola == 16 + 4 * 8192);
+
+    // Cada fase cubre una esquina distinta. Un mapa añade un turno
+    // para las baldosas sin entrelazar, con su propio centro de exposición.
+    for (auto fases : {2u, 4u}) for (auto trozos : {2u, 3u, 8u}) {
+        e.fases = fases;
+        e.trozos = trozos;
+        e.baldosas = {0, 1};
+        unsigned centros = 0;
+        for (unsigned t = 0; t < trozos; ++t) {
+            unsigned vistas = 0;
+            for (unsigned i = 0; i < e.turnos(); ++i) {
+                auto k = t * e.turnos() + i;
+                auto r = e.ronda(k);
+                if (i == fases) assert(r == 22);
+                else vistas |= 1u << (r - (fases == 2 ? 16 : 18));
+                centros += e.central(k);
+            }
+            assert(vistas == (1u << fases)-1);
+        }
+        assert(centros == 2);
+    }
 }

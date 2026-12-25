@@ -1,8 +1,8 @@
-pub fn instantanea(ruta: str, a: motor.Ajustes, n: u32, paso: Option<u32>) -> Vec<u8>
-needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks, std.sys.Fs }
+pub fn instantanea(ruta: str, a: motor.Ajustes, n: u32, paso: Option<u32>, curvas: bool, vecina: i32, sesion: str) -> Vec<u8>
+needs { std.sys.Stdio, std.Unsafe, motor.nativo.Win, std.tasks.Tasks, std.sys.Fs }
 fails { motor.gpu.Error, std.sys.IoError, motor.glb.Error } {
     let e = motor.Escena.nueva()
     let g = motor.glb.Glb.lee(std.sys.Fs.read(ruta)?, mut e, false)?
     if !g.camara(mut e, "") { encuadra(mut e) }
-    motor.exporta_metal(mut e, a, n, { s, mut x => { g.pose(mut x, s); if g.camara(mut x, "") { } } }, paso)?
+    motor.instantanea_metal(mut e, a, n, { s, mut x => { g.pose(mut x, s); if g.camara(mut x, "") { } } }, paso, curvas, vecina, sesion, 10000000)?
 }

@@ -25,10 +25,10 @@ def prepara(copia):
         if ruta.stem in RAYOS and ruta.suffix == ".comp":
             texto = texto.replace(extension, extension + "\n" + argumento)
         if ruta.name == "texturas.glsl":
-            # El exportador usa .Directo. Al plegar la condición desaparecen
-            # también las nueve vistas y los muestreadores exclusivos de Vulkan.
+            # Dos interfaces separadas: en la directa se eliminan las nueve
+            # vistas y sus muestreadores. En la otra se conservan las capas.
             texto = texto.replace("CON_IMAGENES_VK = (OPCIONES & 1024u) != 0u",
-                                  "CON_IMAGENES_VK = false")
+                                  "CON_IMAGENES_VK = METAL_FOTOS")
             # glslang genera un salto fuera del bloque al especializar este &&
             # global. Los dos bits juntos dan la misma condición sin el salto.
             mascara = "(1048576u | 16384u)"
@@ -43,22 +43,29 @@ def comprueba(nombre, msl):
     # Si cambia el reparto automático de índices, fallar antes de enlazar un
     # argumento equivocado. Cada fuente se compila como biblioteca independiente.
     firma = re.search(r"^kernel void main0\((.*)\)$", msl, re.MULTILINE)
-    rayos = nombre.removesuffix("_luces") in RAYOS
+    fotos = nombre.endswith("_fotos")
+    base = nombre.removesuffix("_fotos")
+    rayos = base.removesuffix("_luces") in RAYOS
     indices = ["0", "1"] if rayos else ["0"]
     if (not firma or re.findall(r"\[\[buffer\((\d+)\)\]\]", firma[1]) != indices
             or "pc [[buffer(0)]]" not in firma[1]
             or (rayos and "retinaAS [[buffer(1)]]" not in firma[1])
-            or "[[texture(" in firma[1] or "[[sampler(" in firma[1]):
+            or firma[1].count("[[texture(") != int(fotos)
+            or firma[1].count("[[sampler(") != int(fotos)
+            or (fotos and ("array<texture2d_array<float>, 9> fotos [[texture(0)]]" not in firma[1]
+                           or "array<sampler, 9> fotosSmplr [[sampler(0)]]" not in firma[1]))):
         raise ValueError(f"{nombre}: argumentos de Metal incompatibles")
-    if rayos:
-        constantes = ["0", "1"] if nombre in {"trazador_luces", "fotones_luces"} else ["0"]
+    if rayos or nombre == "estabiliza":
+        constantes = ["0", "1"] if base in {"trazador_luces", "fotones_luces", "estabiliza"} else ["0"]
         if sorted(re.findall(r"\[\[function_constant\((\d+)\)\]\]", msl)) != constantes:
             raise ValueError(f"{nombre}: constantes de especialización incompatibles")
 
 
-def genera(fuente, destino, blender=False):
-    nombre = fuente.stem + ("_luces" if blender else "")
-    definiciones = ["-DLUCES_BLENDER"] if blender else []
+def genera(fuente, destino, blender=False, fotos=False):
+    nombre = fuente.stem + ("_luces" if blender else "") + ("_fotos" if fotos else "")
+    definiciones = ["-DMETAL_FOTOS=true" if fotos else "-DMETAL_FOTOS=false"]
+    if blender:
+        definiciones.append("-DLUCES_BLENDER")
     spv = fuente.with_suffix(".spv")
     final = fuente.with_suffix(".opt.spv")
     subprocess.run(["glslang", "--quiet", "-V", "--target-env", "vulkan1.3",
@@ -70,6 +77,13 @@ def genera(fuente, destino, blender=False):
                    check=True)
     codigo = subprocess.check_output(["spirv-cross", final, "--msl", "--msl-version", "31000"],
                                      encoding="utf-8")
+    if fuente.stem in RAYOS:
+        # SPIR-V solo declara los atributos del triángulo. La misma consulta
+        # recorre también las curvas lineales opacas del pelaje en Metal 3.1.
+        etiqueta = "raytracing::triangle_data>"
+        if etiqueta not in codigo:
+            raise ValueError(f"{nombre}: ha cambiado la firma de las consultas")
+        codigo = codigo.replace(etiqueta, "raytracing::triangle_data, raytracing::curve_data>")
     comprueba(nombre, codigo)
     # SPIRV-Cross representa la cola de longitud variable como un vector
     # de un elemento. El compilador de Apple comprueba así también el paso
@@ -79,8 +93,14 @@ def genera(fuente, destino, blender=False):
         medidas = {"P": 80, "Toma": 336, "Insts": 48, "Verts": 32, "Mats": 112,
                    "MapasDeMaterial": 56, "Humos": 96, "Luces": 72, "Faroles": 32,
                    "Lamparas": 80, "CamMovB": 80, "Vec3s": 12}
+    if fuente.stem == "piel":
+        medidas = {"P": 64, "Verts": 32, "Salida": 32, "Formas": 12, "Pesos": 8}
     if fuente.stem == "revelado":
         medidas = {"P": 96, "Vec3s": 12}
+    if fuente.stem == "movimiento":
+        medidas = {"P": 40, "Toma": 336, "Posturas": 64, "Camaras": 128, "Pasos": 20}
+    if fuente.stem == "estabiliza":
+        medidas = {"P": 128, "Pasos": 20, "Vec3s": 12}
     for tipo, tam in medidas.items():
         codigo += f'\nstatic_assert(sizeof({tipo}) == {tam}, "RTM1 {tipo}");\n'
     (destino / f"{nombre}.metal").write_text(codigo, encoding="utf-8")
@@ -102,6 +122,8 @@ def main():
             genera(fuente, destino)
             if fuente.stem in RAYOS:
                 genera(fuente, destino, blender=True)
+                genera(fuente, destino, fotos=True)
+                genera(fuente, destino, blender=True, fotos=True)
 
 
 if __name__ == "__main__":

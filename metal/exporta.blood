@@ -47,21 +47,43 @@ priv struct MallaMetal {
     id: u64, verts: u64, reposo: u64, indices: u64, mats: u64, uv: u64
 }
 
-priv fn malla_metal(mut b: Vec<u8>, mut tam: motor.nativo.Zona, m: Malla, o: Objeto) -> MallaMetal needs { std.Unsafe } {
+priv fn malla_metal(mut b: Vec<u8>, mut tam: motor.nativo.Zona, mut piel: Vec<u64>, m: Malla, o: Objeto) -> MallaMetal needs { std.Unsafe } {
     let id = tam.uso / 8
     tam.u32(m.n_vertices().to_u32())
-    tam.u32(m.n_triangulos().to_u32())
+    tam.u32(if m.curvas { m.indices.len().to_u32() } else { m.n_triangulos().to_u32() })
     let reposo = reales_metal(mut b, m.vertices)
     let verts = reposo
     if m.cambia() {
+        // La salida nunca se solapa con los vértices en reposo. piel.comp
+        // lee los cuatro índices aun cuando alguno tenga peso cero.
         verts = alinea_metal(mut b)
-        for i in 0..m.n_vertices() {
-            let (p, n) = vertice_glb(m, o, i)
-            for x in [p.x, p.y, p.z] { b.push_u32_le(std.f32.to_bits(x)) }
-            b.push_u32_le(std.f32.to_bits(m.vertices[i * 8 + 3]))
-            for x in [n.x, n.y, n.z] { b.push_u32_le(std.f32.to_bits(x)) }
-            b.push_u32_le(std.f32.to_bits(m.vertices[i * 8 + 7]))
+        for _ in 0..m.vertices.len() { b.push_u32_le(0) }
+        let pesos = 0u64
+        let huesos = 0u64
+        if m.con_huesos() {
+            pesos = alinea_metal(mut b)
+            for i in 0..m.huesos.len() {
+                let ids = m.huesos[i]
+                for k in 0u32..4 {
+                    if ((m.pesos[i] >> (8 * k)) & 255) == 0 { ids = ids & ~(255u32 << (8 * k)) }
+                }
+                b.push_u32_le(ids)
+                b.push_u32_le(m.pesos[i])
+            }
+            huesos = alinea_metal(mut b)
+            for h in o.huesos {
+                for v in [h.x_axis.x, h.y_axis.x, h.z_axis.x, h.translation.x,
+                          h.x_axis.y, h.y_axis.y, h.z_axis.y, h.translation.y,
+                          h.x_axis.z, h.y_axis.z, h.z_axis.z, h.translation.z] {
+                    b.push_u32_le(std.f32.to_bits(v))
+                }
+            }
         }
+        let formas = enteros_metal(mut b, m.formas)
+        let cuanto = reales_metal(mut b, o.pesos_formas)
+        for d in [reposo, pesos, huesos, verts, formas, cuanto] { piel.push(d) }
+        piel.push(m.n_vertices() | (m.n_formas.to_u64() << 32))
+        piel.push(std.f32.to_bits(m.escala_formas).to_u64() | (o.huesos.len() << 32))
     }
     let indices = enteros_metal(mut b, m.indices)
     let mats = enteros_metal(mut b, m.mats)
@@ -71,7 +93,7 @@ priv fn malla_metal(mut b: Vec<u8>, mut tam: motor.nativo.Zona, m: Malla, o: Obj
 
 // El mismo trazador que en instante.blood. Cada puntero no nulo es un
 // desplazamiento absoluto. Metal pone los tres planos al cargar la toma.
-pub fn exporta_metal(mut e: Escena, a: Ajustes, n: u32, pose: (f32, mut Escena) -> (), paso: Option<u32> = .None) -> Vec<u8>
+pub fn exporta_metal(mut e: Escena, a: Ajustes, n: u32, pose: (f32, mut Escena) -> (), paso: Option<u32> = .None, curvas: bool = false, vecina: i32 = 0) -> Vec<u8>
 needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error } {
     if a.trozos == 0 || a.reparto == 0 || a.reparto > 16 || a.detalle == 0 || a.detalle > 4 || a.cristal == 0 || a.cristal > 16 || (a.cache != 0 && a.cache != 16) || a.causticas > 4_194_240 ||
        a.limpiar || a.estabiliza != 0 || !caben_muestras(a) || a.ancho == 0 || a.alto == 0 || a.muestras == 0 {
@@ -80,14 +102,50 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
     if a.ancho > 32768 / a.detalle || a.alto > 32768 / a.detalle {
         fail motor.gpu.Error { donde: "resolución de trazado excesiva", codigo: 0 }
     }
-    // Sin paso se congela la geometría en el centro de la exposición.
-    // Con paso se mueve igual que en fotograma.blood, sin entrelazado.
-    let k = paso ?? 0
-    if k >= a.trozos { fail motor.gpu.Error { donde: "instante fuera del obturador", codigo: 0 } }
-    let instante = if paso is .None { Ajustes { trozos: 1, ..a } } else { a }
+    // Como abre_obturador: cada subpíxel recibe un turno por trozo.
+    let calculo = Ajustes {
+        ancho: a.ancho * a.detalle, alto: a.alto * a.detalle,
+        reparto: if a.exacto { 1u32 } else { a.reparto }, ..a
+    }
+    let partes = pasadas(calculo)
+    let por = muestras_pasada(calculo)
+    if !caben_muestras(Ajustes { muestras: partes * por, ..calculo }) {
+        fail motor.gpu.Error { donde: "demasiadas muestras al repartir las pasadas", codigo: 0 }
+    }
+    let plan = PlanPaso {}
+    let fases = 1u32
+    if paso is .Some(_) && a.entrelazar && a.detalle == 2 && a.obturador > 0.0 && a.trozos >= 2 && a.trozos < 16
+        && !a.exacto && !(a.trozos >= 4 && (a.guia || a.ruleta)) && !usa_fotones(e, a)
+        && a.reparto == 1 && a.cristal == 1 && !a.archivar {
+        pose(borde_de(a, n, 0), mut e)
+        let primera = e.camara
+        let inicio = postura_inicial(e)
+        pose(borde_de(a, n, 1), mut e)
+        if primera.toma == e.camara.toma {
+            fases = fases_en_zona(inicio, e, primera, calculo, mut plan)
+        }
+    }
+    if fases == 1 { plan.baldosas.clear() }
+    let turnos = if plan.baldosas.len() > 0 { fases + 1 } else { fases }
+    let envio = paso ?? 0
+    if envio >= a.trozos * turnos { fail motor.gpu.Error { donde: "instante fuera del obturador", codigo: 0 } }
+    let fuera = envio % turnos == fases
+    let k = if fuera { envio / turnos } else { envio / turnos * fases + envio % turnos }
+    let instante = Ajustes { trozos: if paso is .None { 1u32 } else if fuera { a.trozos } else { a.trozos * fases }, ..a }
     let (mov, _) = camara_tramo(instante, mut e, n, k, .None, pose)
     let tiempo = segundo_de(instante, n, k)
     pose(tiempo, mut e)
+    // Al cruzar un corte, extrapolar desde el lado que sigue en la misma toma.
+    if vecina != 0 && (n > 0 || vecina > 0) {
+        let c = e.camara
+        let aqui = postura_inicial(e)
+        let delta = vecina.to_f32() / a.fps
+        pose(tiempo + delta, mut e)
+        if e.camara.toma != c.toma {
+            if n > 0 || vecina < 0 { pose(tiempo - delta, mut e) }
+            if e.camara.toma == c.toma { refleja(mut e, aqui, c) } else { pose(tiempo, mut e) }
+        }
+    }
     let no = e.objetos.len()
     let nm = e.materiales.len()
     if no == 0 || no > 0x1000000 || nm == 0 {
@@ -102,7 +160,7 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
     if a.exacto { opciones = opciones | EXACTO } else { opciones = opciones | BARNIZ | DENTRO }
     if (opciones & PELO) != 0 {
         for m in e.mallas { if m.curvas { comprueba_hebras(m)? } }
-        opciones = opciones | TUBOS
+        if !curvas { opciones = opciones | TUBOS }
         if a.detalle >= 2 && !a.exacto { opciones = opciones | PELO_FINO }
     }
     let filtro = filtro_de_pixel(a.filtro_pixel, a.ancho_filtro)
@@ -136,7 +194,9 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
     if zl.uso > 0 { let _ = motor.nativo.Win.trae_u8(mut b[fuentes..fuentes + zl.uso], zl.base, zl.uso) }
     let panorama = enteros_metal(mut b, e.panorama.pixeles)
     for x in tabla { b.push_u32_le(x) }
-    let imagenes = imagenes_metal(mut b, e)?
+    let (imagenes, fotos) = if a.filtro_imagenes != .Directo { fotos_metal(mut b, e, a.filtro_imagenes)? }
+                            else { (imagenes_metal(mut b, e)?, 0u64) }
+    if fotos != 0 { opciones = opciones | IMAGENES_VK }
     let zm = motor.nativo.Zona { base: base + mats, uso: 0, tam: humos - mats }
     for m in e.materiales { escribe_material(mut zm, m, blender)? }
     if imagenes.len() > 0 { for m in e.materiales { escribe_mapas(mut zm, m, imagenes)? } }
@@ -158,6 +218,7 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
     let zi = motor.nativo.Zona { base: base + insts, uso: 0, tam: no * 48 }
     let por_caras = materiales_por_caras(e)
     let caras = mira_caras(por_caras.view_of(), e.materiales.view_of())
+    let piel: Vec<u64> = []
     let fijas: Vec<Option<MallaMetal>> = Vec.filled(e.mallas.len(), .None)
     for i in 0..no {
         let o = e.objetos[i]
@@ -171,7 +232,7 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
                 comprueba_fibra(e.materiales[k.to_u64()], false)?
                 if imagenes.len() > 0 { comprueba_uv(e.materiales[k.to_u64()], m.uv.len() != 0)? }
             }
-            let nueva = if m.curvas { malla_metal(mut b, mut zt, tubos(m), o) } else { malla_metal(mut b, mut zt, m, o) }
+            let nueva = if m.curvas && !curvas { malla_metal(mut b, mut zt, mut piel, tubos(m), o) } else { malla_metal(mut b, mut zt, mut piel, m, o) }
             if !m.cambia() { fijas[o.malla] = .Some(nueva) }
             nueva
         }
@@ -213,6 +274,16 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
         b.push_u32_le(0)
         for i in 0..(cristales.uso / 4) { b.push_u32_le(motor.nativo.lee_u32(cristales.base + i * 4)) }
     }
+    // El acelerador se enlaza aparte en Metal. Guardamos aquí el plan del obturador.
+    let reloj = alinea_metal(mut b)
+    b.push_u32_le(e.camara.toma)
+    b.push_u32_le(std.f32.to_bits(a.obturador))
+    b.push_u32_le(fases)
+    b.push_u32_le(plan.baldosas.len().to_u32())
+    for valor in plan.baldosas { b.push_u32_le(valor) }
+    if fotos != 0 { b.push_u64_le(fotos) }
+    b.push_u64_le(piel.len() / 8)
+    for d in piel { b.push_u64_le(d) }
     prefijo.u32(0x314D5452)
     prefijo.u32(opciones)
     prefijo.u32(no.to_u32())
@@ -228,7 +299,7 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
     let z = motor.nativo.Zona { base: base + 64, uso: 0, tam: TAM_TOMA }
     let c = e.camara
     let (lado, alto) = ejes_de(c)
-    z.u64(0)
+    z.u64(reloj)
     z.u64(insts)
     z.u64(mats)
     z.u64(fuentes)
@@ -248,14 +319,14 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
     z.u32(a.alto * a.detalle)
     assert z.uso == TOMA_MUESTRA
     z.u32(0)
-    z.u32(a.muestras)
+    z.u32(por)
     z.u32(semilla_de(a, n).wrapping_mul(2654435761).wrapping_add(77))
     z.u32(a.rebotes)
     z.u32(luces)
     z.f32(a.tope)
     assert z.uso == TOMA_TROZO
     z.u32(0)
-    z.u32(a.trozos)
+    z.u32(a.trozos * partes)
     z.f32(tiempo)
     z.u32(nm.to_u32())
     z.vec3(e.cielo.sol.normalize_or_zero())
@@ -287,8 +358,8 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
         escribe_cam_mov(mut zc, c0, c1)
         z.u64(cam_mov)
     } else { z.u64(0) }
-    z.u32(if paso is .None { 0u32 } else { k + 1 })
-    z.u32(0)
+    z.u32(if paso is .None { 0u32 } else { envio + 1 })
+    z.u32(partes - 1)
     assert z.uso == TAM_TOMA
     let _ = motor.nativo.Win.trae_u8(mut b[0..fuentes], base, fuentes)
     b

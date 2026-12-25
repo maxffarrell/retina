@@ -1,5 +1,5 @@
-pub fn instantanea(a: motor.Ajustes, n: u32, paso: Option<u32>) -> Vec<u8>
-needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error } {
+pub fn instantanea(a: motor.Ajustes, n: u32, paso: Option<u32>, curvas: bool, vecina: i32, sesion: str) -> Vec<u8>
+needs { std.sys.Fs, std.sys.Stdio, std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error } {
     if n >= (DURA * a.fps).to_u32() { fail motor.gpu.Error { donde: "fotograma fuera de Vela", codigo: 0 } }
     let e = motor.Escena.nueva()
     let r = monta(mut e)
@@ -7,5 +7,5 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
         cenit: v3(0.0045, 0.0075, 0.02), horizonte: v3(0.014, 0.022, 0.042), suelo: v3(0.004, 0.005, 0.008),
         curva: 0.45, sol: v3(-0.62, 0.55, -0.42), luz_sol: v3(0.17, 0.24, 0.40), radio_sol: 1.6, sol_en_cristal: 9.0
     }
-    motor.exporta_metal(mut e, a, n, { s, mut x => pose(s, r, mut x) }, paso)?
+    motor.instantanea_metal(mut e, a, n, { s, mut x => pose(s, r, mut x) }, paso, curvas, vecina, sesion, (DURA * a.fps).to_u32() - 1)?
 }

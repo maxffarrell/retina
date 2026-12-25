@@ -1,9 +1,9 @@
-pub fn instantanea(a: motor.Ajustes, n: u32, paso: Option<u32>) -> Vec<u8>
-needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks, std.sys.Fs }
+pub fn instantanea(a: motor.Ajustes, n: u32, paso: Option<u32>, curvas: bool, vecina: i32, sesion: str) -> Vec<u8>
+needs { std.sys.Stdio, std.Unsafe, motor.nativo.Win, std.tasks.Tasks, std.sys.Fs }
 fails { motor.gpu.Error, std.sys.IoError, image.Error, motor.ErrorTextura } {
     if n > 287 { fail motor.gpu.Error { donde: "fotograma fuera de 0..287", codigo: 0 } }
     let e = motor.Escena.nueva()
     let r = monta(mut e)?
     e.cielo = cielo()
-    motor.exporta_metal(mut e, a, n, { s, mut x => pose(s, r, mut x) }, paso)?
+    motor.instantanea_metal(mut e, a, n, { s, mut x => pose(s, r, mut x) }, paso, curvas, vecina, sesion, 287)?
 }
