@@ -1,6 +1,7 @@
 """Una fuente triangular sobre un cielo constante. No necesita Blood ni archivos externos."""
 
 import math
+import os
 from pathlib import Path
 import struct
 import subprocess
@@ -35,6 +36,36 @@ def escena():
     return datos
 
 
+def prueba_geometria(carpeta, gpu):
+    # Primera postura, sólo luz, traslación rígida, deformación de un vértice.
+    archivos = []
+    datos = escena() + bytes(8)
+    struct.pack_into("<Q", datos, 40, len(datos))
+    struct.pack_into("<I", datos, 64 + 164, 4)
+    for i in range(4):
+        struct.pack_into("<I", datos, 64 + 328, i+1)
+        if i == 1:
+            struct.pack_into("<f", datos, 520 + 16, 2)
+        if i == 2:
+            struct.pack_into("<f", datos, 400 + 12, .4)
+        if i == 3:
+            struct.pack_into("<f", datos, 640 + 64, -.5)
+        archivo = carpeta / ("postura.rtm" + (f".{i}" if i else ""))
+        archivo.write_bytes(datos)
+        archivos.append(archivo)
+    subprocess.run([carpeta / "test_escena", *archivos], check=True)
+    if not gpu:
+        return
+    imagen = carpeta / "postura.pfm"
+    orden = [carpeta / "retina-metal", archivos[0], imagen, carpeta]
+    subprocess.run(orden, check=True, env=dict(os.environ, METAL_REUTILIZAR="0"))
+    referencia = imagen.read_bytes()
+    r = subprocess.run(orden, check=True, env=dict(os.environ, METAL_REUTILIZAR="1"),
+                       stderr=subprocess.PIPE)
+    if b"BLAS 2 | TLAS 1" not in r.stderr or imagen.read_bytes() != referencia:
+        raise ValueError(f"Reutilización de geometría incorrecta: {r.stderr!r}")
+
+
 def comprueba(pfm):
     cab = b"PF\n32 24\n-1.0\n"
     if not pfm.startswith(cab):
@@ -55,6 +86,7 @@ if __name__ == "__main__":
     archivo = carpeta / "triangulo.rtm"
     archivo.write_bytes(escena())
     subprocess.run([carpeta / "test_escena", archivo], check=True)
+    prueba_geometria(carpeta, "--gpu" in sys.argv)
     if "--gpu" in sys.argv:
         imagen = carpeta / "triangulo.pfm"
         png = carpeta / "triangulo.png"
@@ -67,4 +99,19 @@ if __name__ == "__main__":
         subprocess.run(orden, check=True)
         if imagen.read_bytes() != primera:
             raise ValueError("Cambió la imagen al repetir la misma semilla")
+        # La región no empieza en (0,0). El PFM se escribe de abajo arriba.
+        base = carpeta / "fondo"
+        Path(str(base)+".0").write_bytes(bytes(32*24*36))
+        parcial = carpeta / "parcial.pfm"
+        env = dict(os.environ, METAL_BASE=str(base), METAL_ZONA="5,3,24,13,0")
+        subprocess.run([orden[0], archivo, parcial, carpeta], env=env, check=True)
+        real = parcial.read_bytes()
+        esperado = bytearray(primera)
+        for y in range(24):
+            for x in range(32):
+                if not (5 <= x < 24 and 3 <= y < 13):
+                    i = len(esperado) - ((y+1)*32-x)*12
+                    esperado[i:i+12] = bytes(12)
+        if real != esperado:
+            raise ValueError("El recorte trazado no coincide con la imagen entera")
         print("ok   Metal")

@@ -7,8 +7,38 @@ priv fn valor(nombre: str, defecto: u32) -> u32 needs { std.sys.Env } {
     defecto
 }
 
+priv fn decimal(nombre: str, defecto: f32) -> f32 needs { std.sys.Env } {
+    if std.sys.Env.var("METAL_$nombre") is .Some(x) {
+        let y = std.num.parse_f32(x) ?? -1.0
+        if !std.f32.is_finite(y) { return -1.0 }
+        return y
+    }
+    defecto
+}
+
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, image.Error } {
     let args = std.os.args()
+    if args.len() == 6 && args[0] == "--extrae" {
+        motor.extrae_metal(args[1], args[2], std.num.parse_u64(args[3]) ?? 0, std.num.parse_u64(args[4]) ?? 0,
+                           std.num.parse_u64(args[5]) ?? 0xFFFF_FFFF_FFFF_FFFF) catch {
+            motor.ErrorCrudo { que } => { std.sys.Stdio.eprintln(que); return 1 }
+            _ => ?
+        }
+        return 0
+    }
+    if args.len() == 11 && args[0] == "--crudo" {
+        let valores: Vec<u64> = []
+        for i in 4..11 {
+            let x = std.num.parse_u64(args[i]) catch { _ => return 2 }
+            valores.push(x)
+        }
+        motor.archivo_metal(args[1], args[2], args[3], valores[0], valores[1], valores[2],
+                            valores[3], valores[4], valores[5], valores[6] == 1) catch {
+            motor.ErrorCrudo { que } => { std.sys.Stdio.eprintln(que); return 1 }
+            _ => ?
+        }
+        return 0
+    }
     if args.len() != 5 {
         std.sys.Stdio.eprintln("Uso: exporta <escena> <archivo.rtm> <ancho> <muestras> <fotograma>")
         return 2
@@ -47,13 +77,16 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std
         _ => return 2
     }
     let obturador = valor("OBTURADOR", 50)
-    if obturador > 100 { return 2 }
+    let tope = decimal("TOPE", 100.0)
+    let fallo = decimal("FALLO", 0.03)
+    let ancho_filtro = decimal("ANCHO_FILTRO", 1.5)
+    if obturador > 100 || tope < 0.0 || fallo < 0.0 || ancho_filtro <= 0.0 { return 2 }
     let a = motor.Ajustes {
-        filtro_pixel: pixel, obturador: obturador.to_f32() / 100.0,
+        tope, fallo, ancho_filtro, filtro_pixel: pixel, obturador: obturador.to_f32() / 100.0,
         rebotes: valor("REBOTES", 12), rebotes_humo: valor("REBOTES_HUMO", 1000),
         busca_cielo: valor("BUSCA_CIELO", 1) == 1, semilla_fija: valor("SEMILLA_FIJA", 0) == 1,
         ancho: w.to_u32(), alto: valor("ALTO", (w.to_f32() / 4.78).to_u32() * 2), trozos,
-        muestras: spp.to_u32(), limpiar: false, cache: valor("CACHE", 0), filtro_imagenes: filtro,
+        muestras: spp.to_u32(), limpiar: valor("LIMPIAR", 0) == 1, cache: valor("CACHE", 0), filtro_imagenes: filtro,
         guia: valor("GUIA", 0) == 1, ruleta: valor("RULETA", 0) == 1, semilla: valor("SEMILLA", 0),
         detalle: valor("DETALLE", 1), reparto: valor("REPARTO", 1), cristal: valor("CRISTAL", 1),
         entrelazar: valor("ENTRELAZAR", 0) == 1, exacto: valor("EXACTO", 0) == 1, causticas: valor("CAUSTICAS", 0)

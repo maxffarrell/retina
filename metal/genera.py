@@ -57,6 +57,8 @@ def comprueba(nombre, msl):
         raise ValueError(f"{nombre}: argumentos de Metal incompatibles")
     if rayos or nombre == "estabiliza":
         constantes = ["0", "1"] if base in {"trazador_luces", "fotones_luces", "estabiliza"} else ["0"]
+        if base in {"trazador", "trazador_luces"}:
+            constantes.append("2")
         if sorted(re.findall(r"\[\[function_constant\((\d+)\)\]\]", msl)) != constantes:
             raise ValueError(f"{nombre}: constantes de especialización incompatibles")
 

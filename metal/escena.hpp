@@ -12,7 +12,9 @@ struct Cabecera {
     uint32_t magic, opciones, n_objetos, n_materiales;
     uint64_t vk_offset, tamanos_offset;
     uint32_t blender, n_mallas;
-    uint64_t total_bytes, reservado1, reservado2;
+    uint64_t total_bytes;
+    uint32_t lamparas, opciones_2;
+    uint64_t reservado2;
 };
 struct Objeto {
     float matriz[12];
@@ -43,6 +45,7 @@ struct Escena {
     std::vector<Piel> piel;
     Revelado revelado;
     DatosFotos fotos;
+    uint32_t lado_cache = 16;
     uint32_t toma = 0, fases = 1, partes = 1;
     float obturador = 0;
     std::vector<uint32_t> baldosas;
@@ -64,13 +67,19 @@ struct Escena {
     std::vector<Malla> mallas;
     uint32_t ancho, alto, muestras, trozos, cristal, reparto, paso, semilla_pixel;
 
+    bool mismo_programa(const Escena& otra) const {
+        return cab.opciones == otra.cab.opciones && cab.opciones_2 == otra.cab.opciones_2 &&
+               cab.lamparas == otra.cab.lamparas && cab.blender == otra.cab.blender;
+    }
     bool siguiente(const Escena& otra) const {
-        return partes == otra.partes && fases == otra.fases && baldosas == otra.baldosas && paso && otra.paso == paso+1 && trozos == otra.trozos &&
+        // Los recursos que acumulan datos durante la exposición no pueden
+        // cambiar de uso. Cada postura trae sus propios materiales y luces.
+        constexpr uint32_t fijos = (1u << 20) | (15u << 25);
+        return lado_cache == otra.lado_cache && partes == otra.partes && fases == otra.fases && baldosas == otra.baldosas && paso && otra.paso == paso+1 && trozos == otra.trozos &&
                ancho == otra.ancho && alto == otra.alto && muestras == otra.muestras &&
                cristal == otra.cristal && reparto == otra.reparto && semilla_pixel == otra.semilla_pixel &&
                revelado.detalle == otra.revelado.detalle && revelado.fotograma == otra.revelado.fotograma &&
-               cab.opciones == otra.cab.opciones && cab.blender == otra.cab.blender &&
-               cab.reservado1 == otra.cab.reservado1 && causticas == otra.causticas;
+               ((cab.opciones ^ otra.cab.opciones) & fijos) == 0 && causticas == otra.causticas;
     }
     struct Enlace { uint64_t campo, destino; };
     std::vector<Enlace> enlaces;
@@ -153,8 +162,11 @@ inline Escena analiza(const void* blob, size_t bytes) {
     if (reloj) {
         auto campo = reloj + 16 + 4*e.baldosas.size() + (e.fotos.empty() ? 0 : 8);
         rango(campo, 1, 8);
-        uint64_t n;
-        std::memcpy(&n, p + campo, 8);
+        uint32_t n = u32(campo);
+        e.lado_cache = u32(campo+4);
+        exige(e.lado_cache <= 0xffffff, "Lado de caché incorrecto");
+        if ((c.opciones & (1u << 26)) && !(c.opciones & (1u << 20)))
+            exige(e.lado_cache > 0, "Falta el lado de la caché");
         exige(n <= c.n_mallas, "Número de deformaciones incorrecto");
         rango(campo+8, n, sizeof(Piel));
         e.piel.resize(n);

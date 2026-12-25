@@ -61,11 +61,25 @@ def main():
         ejecuta(escena, salida, "--trozos", 2 if mov else 4, "--ancho", 512 if mov else 128, **ajustes)
         comprueba(salida)
     if args.oidn:
+        salida = destino / "puntos"
+        ejecuta("feria", salida, "--limpiar", "--ancho", 130, "--trozos", 2, EXACTO=1)
+        comprueba(salida)
         for previos in (0, 1):
             salida = destino / f"estable-{previos}"
             ejecuta("rapido", salida, "--estabiliza", 1, "--previos", previos,
                     "--ancho", 512, "--trozos", 2, ENTRELAZAR=1, DETALLE=2)
             comprueba(salida)
+        serie = destino / "secuencia"
+        tiempos, _ = ejecuta("rapido", serie, "--fotograma", 0, "--hasta", 2,
+                              "--estabiliza", 1, "--ancho", 128, "--trozos", 2)
+        if len(tiempos) != 4:
+            raise ValueError("Se volvieron a trazar los vecinos de la secuencia")
+        for n in range(3):
+            comprueba(serie / f"{n:05d}")
+        sola = destino / "aislada"
+        ejecuta("rapido", sola, "--fotograma", 2, "--estabiliza", 1, "--ancho", 128, "--trozos", 2)
+        if (serie / "00002.pfm").read_bytes() != sola.with_suffix(".pfm").read_bytes():
+            raise ValueError("La ventana reutilizada difiere del render aislado")
     if not args.feria and not args.referencias:
         return
     with (destino / "tiempos.csv").open("w", newline="") as f:

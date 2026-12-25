@@ -10,6 +10,28 @@ struct ParametrosRevelado {
 };
 static_assert(offsetof(ParametrosRevelado, ajustes) == 44 && sizeof(ParametrosRevelado) == 96);
 
+// Modos 4 y 5 de revelado.comp. El primero sincroniza los 64 hilos,
+// incluso para un bloque que sobresale de los bordes de la imagen.
+double quita_puntos(id<MTLCommandQueue> cola, NSString* ruta, const Escena& e, Bufer planos) {
+    auto programa = carga(cola.device, ruta, @"revelado.metallib");
+    auto orden = [cola commandBuffer];
+    Tamano tam{e.ancho, e.alto};
+    ParametrosRevelado p{planos.gpuAddress, planos.gpuAddress,
+                         planos.gpuAddress + 36ull * tam.pixeles(), tam, tam, 4, {}};
+    p.ajustes.resplandor = 1.f / (e.trozos * e.partes);
+    for (; p.modo <= 5; ++p.modo) {
+        auto cod = [orden computeCommandEncoder];
+        if (!cod) falla("No se pudo abrir el codificador de puntos");
+        [cod setComputePipelineState:programa];
+        [cod setBytes:&p length:sizeof p atIndex:0];
+        [cod useResource:planos usage:MTLResourceUsageRead | MTLResourceUsageWrite];
+        [cod dispatchThreadgroups:MTLSizeMake((e.ancho+7)/8, (e.alto+7)/8, 1)
+            threadsPerThreadgroup:MTLSizeMake(8, 8, 1)];
+        [cod endEncoding];
+    }
+    return ejecuta(orden);
+}
+
 void escribe_png(const char *ruta, Bufer entrada, Tamano tam) {
     // El proveedor conserva el puntero, no el dueño del almacenamiento.
     __attribute__((objc_precise_lifetime)) Bufer rgba = entrada;

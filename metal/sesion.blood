@@ -2,19 +2,28 @@
 // lineales. Ambos comparten solo la carpeta privada y el protocolo por líneas.
 namespace motor
 
-priv fn zona_metal(mut e: Escena, orden: std.json.Cursor, a: Ajustes, n: u32, cuantos: u32, pose: (f32, mut Escena) -> ()) -> Caja
+priv fn zona_metal(mut e: Escena, orden: std.json.Cursor, a: Ajustes, n: u32, cuantos: u32,
+                   margen: u32, ultimo: u32, antes: Original, cambios: Vec<Retoque>, pose: (f32, mut Escena) -> ()) -> (Caja, Caja)
 fails { Queja, std.json.Bad } {
     if orden.opt_str("objeto")? is .Some(nombre) {
         let ids = busca_nombre(e.nombres_objeto, e.objetos.len(), nombre)
         if ids.len() == 0 { fail Queja { que: "no hay ningún objeto llamado «$nombre»" } }
         let zona: Option<Caja> = .None
-        for j in n..n + cuantos {
+        // También se rehace la huella anterior y la de los vecinos temporales.
+        let cubre: Option<Caja> = .None
+        for j in (n - std.num.min(n, margen))..std.num.min(ultimo, n + cuantos - 1 + margen) + 1 {
+            for c in cambios { repon(antes, mut e, c) }
             pose(segundo_de(a, j, a.trozos / 2), mut e)
             if caja_de(e, ids, a.ancho, a.alto) is .Some(z) {
-                zona = .Some(if zona is .Some(q) { junta(q, z) } else { z })
+                cubre = .Some(if cubre is .Some(q) { junta(q, z) } else { z })
+            }
+            for c in cambios { let _ = aplica(mut e, c) }
+            if caja_de(e, ids, a.ancho, a.alto) is .Some(z) {
+                cubre = .Some(if cubre is .Some(q) { junta(q, z) } else { z })
+                if j >= n && j < n + cuantos { zona = .Some(if zona is .Some(q) { junta(q, z) } else { z }) }
             }
         }
-        if zona is .Some(z) { return z }
+        if zona is .Some(z) { return (z, cubre ?? z) }
         fail Queja { que: "«$nombre» no sale en el fotograma $n" }
     }
     if orden.opt_field("zona")? is .Some(c) {
@@ -28,9 +37,11 @@ fails { Queja, std.json.Bad } {
         if v.len() != 4 || v[0] >= v[2] || v[1] >= v[3] || v[2] > a.ancho || v[3] > a.alto {
             fail Queja { que: "zona: [x0,y0,x1,y1] dentro de ${a.ancho}x${a.alto}" }
         }
-        return Caja { x0: v[0], y0: v[1], x1: v[2], y1: v[3] }
+        let z = Caja { x0: v[0], y0: v[1], x1: v[2], y1: v[3] }
+        return (z, z)
     }
-    Caja { x0: 0, y0: 0, x1: a.ancho, y1: a.alto }
+    let z = Caja { x0: 0, y0: 0, x1: a.ancho, y1: a.alto }
+    (z, z)
 }
 
 // La misma selección del instante central que Escena::central en escena.hpp.
@@ -51,6 +62,7 @@ fails { motor.gpu.Error, std.sys.IoError } {
         }
         let ruta = if k == 0 { archivo.clone() } else { "$archivo.$k" }
         std.sys.Fs.write_atomic(ruta, b.view_of())?
+        if k + 1 == a.trozos * turnos { plantilla_metal(e, a, n, "$archivo.cab", movimiento)? }
         let central = if k % turnos == fases { k / turnos == a.trozos / 2 }
                       else { k / turnos * fases + k % turnos == (a.trozos * fases) / 2 }
         if movimiento && central {
@@ -65,7 +77,7 @@ fails { motor.gpu.Error, std.sys.IoError } {
 }
 
 priv fn captura_metal(mut e: Escena, serie: Ajustes, orden: std.json.Cursor, tira: bool, sesion: str, ultimo: u32, curvas: bool,
-                      mut entrada: std.io.StdinLineReader, mut recuerdos: Vec<Recuerdo>, mut medidos: Vec<Medido>, pose: (f32, mut Escena) -> ()) -> str
+                      antes: Original, cambios: Vec<Retoque>, mut entrada: std.io.StdinLineReader, mut recuerdos: Vec<Recuerdo>, mut medidos: Vec<Medido>, pose: (f32, mut Escena) -> ()) -> str
 needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks, std.sys.Fs, std.sys.Stdio }
 fails { Queja, std.json.Bad, motor.gpu.Error, std.sys.IoError, image.Error, ErrorTextura } {
     let t0 = std.perf.now_ns()
@@ -78,30 +90,43 @@ fails { Queja, std.json.Bad, motor.gpu.Error, std.sys.IoError, image.Error, Erro
     let trozos = cifra(orden, "instantes", if boceto { 4 } else { serie.trozos }, 4096)?
     let muestras = cifra(orden, "muestras", if boceto { 2 } else { serie.muestras }, 65536)?
     let cristal = cifra(orden, "cristal", if boceto { 1 } else { serie.cristal }, 16)?
-    let a = Ajustes { trozos, muestras, cristal, ..serie }
-    if trozos == 0 || muestras == 0 || cristal == 0 || !caben_muestras(a) { fail Queja { que: "muestreo fuera de rango" } }
     let radio = cifra(orden, "estabiliza", 0, 4)?
+    let a = Ajustes { trozos, muestras, cristal, limpiar: serie.limpiar || radio > 0, ..serie }
+    if trozos == 0 || muestras == 0 || cristal == 0 || !caben_muestras(a) { fail Queja { que: "muestreo fuera de rango" } }
     let previos = cifra(orden, "previos", 0, 4)?
     let margen = radio + previos
     if margen > 4 || (previos != 0 && radio == 0) { fail Queja { que: "ventana temporal incorrecta" } }
-    let z = zona_metal(mut e, orden, a, n, cuantos, { s, mut x => pose(s, mut x) })?
+    if a.detalle == 0 || a.detalle > 4 || a.ancho > 32768 / a.detalle || a.alto > 32768 / a.detalle {
+        fail Queja { que: "resolución de trazado fuera de rango" }
+    }
+    let (z, cubre) = zona_metal(mut e, orden, a, n, cuantos, margen, ultimo, antes, cambios, { s, mut x => pose(s, mut x) })?
+    let interna = Ajustes { ancho: a.ancho * a.detalle, alto: a.alto * a.detalle, ..a }
+    let q = con_margen(por_dentro(cubre, a.detalle), interna)
+    let entera = orden.bool_or("entera", false)? || (q.x0 == 0 && q.y0 == 0 && q.x1 == interna.ancho && q.y1 == interna.alto)
+    let zona = if entera { "" } else { ",\"zona\":[${q.x0},${q.y0},${q.x1},${q.y1},$APOYO]" }
     let w = z.x1 - z.x0
     let h = z.y1 - z.y0
     let amplia = if tira { 1u32 } else { std.num.max(1, cifra(orden, "amplia", 1, 8)?) }
     let sale = orden.str_or("sale", "")?
     let partes: Vec<Vec<u8>> = []
-    let s = "{\"ok\":true,\"n\":$n,\"zona\":[${z.x0},${z.y0},${z.x1},${z.y1}],\"aproximada\":false"
+    let s = "{\"ok\":true,\"n\":$n,\"zona\":[${z.x0},${z.y0},${z.x1},${z.y1}]"
     let rescatados = 0u32
+    let parciales = 0u32
     for j in n..n + cuantos {
         let desde = j - std.num.min(j, margen)
         let hasta = std.num.min(ultimo, j + margen)
         for fotograma in desde..hasta + 1 {
             let archivo = if fotograma == j { "$sesion/toma.rtm" } else { "$sesion/toma.rtm.f$fotograma" }
-            envia_metal(mut e, a, fotograma, archivo, curvas, radio > 0, { t, mut x => pose(t, mut x) })?
+            envia_metal(mut e, a, fotograma, archivo, curvas, radio > 0, { t, mut x => {
+                for c in cambios { repon(antes, mut x, c) }
+                pose(t, mut x)
+                for c in cambios { let _ = aplica(mut x, c) }
+            } })?
         }
-        di("{\"metal\":true,\"n\":$j,\"instantes\":$trozos,\"muestras\":$muestras,\"cristal\":$cristal,\"estabiliza\":$radio,\"previos\":$previos,\"ultimo\":$hasta}")?
+        di("{\"metal\":true,\"n\":$j,\"instantes\":$trozos,\"muestras\":$muestras,\"cristal\":$cristal,\"estabiliza\":$radio,\"previos\":$previos,\"ultimo\":$hasta${zona}}")?
         let respuesta = (entrada.next_line() catch { _ => .None }) ?? ""
         if respuesta == "cache" { rescatados += 1 }
+        else if respuesta == "trozo" { parciales += 1 }
         else if respuesta != "ok" { fail Queja { que: respuesta } }
         let foto = descodifica(std.sys.Fs.read("$sesion/imagen.png")?.view_of(), "image/png")?
         if foto.w != a.ancho || foto.h != a.alto { fail Queja { que: "tamaño de imagen incorrecto" } }
@@ -144,7 +169,7 @@ fails { Queja, std.json.Bad, motor.gpu.Error, std.sys.IoError, image.Error, Erro
         }
         s.push(",\"sale\":${cita(sale)}")
     }
-    s.push(",\"enteros\":${cuantos-rescatados},\"trozos\":0,\"rescatados\":$rescatados,\"todo_ms\":${ms_desde(t0)}}")
+    s.push(",\"aproximada\":${parciales > 0},\"enteros\":${cuantos-rescatados-parciales},\"trozos\":$parciales,\"rescatados\":$rescatados,\"todo_ms\":${ms_desde(t0)}}")
     s
 }
 
@@ -183,11 +208,7 @@ fails { motor.gpu.Error, std.sys.IoError } {
                 cambios.clear()
                 "{\"ok\":true,\"quitados\":$cantidad}"
             } else if cual == "imagen" || cual == "tira" {
-                captura_metal(mut e, a, orden, cual == "tira", sesion, ultimo, curvas, mut entrada, mut recuerdos, mut medidos, { s, mut x => {
-                    for c in cambios { repon(antes, mut x, c) }
-                    pose(s, mut x)
-                    for c in cambios { let _ = aplica(mut x, c) }
-                } })?
+                captura_metal(mut e, a, orden, cual == "tira", sesion, ultimo, curvas, antes, cambios, mut entrada, mut recuerdos, mut medidos, { s, mut x => pose(s, mut x) })?
             } else { fail Queja { que: "orden desconocida: $cual" } }
         } catch {
             Queja { que } => "{\"ok\":false,\"error\":${cita(que)}}"

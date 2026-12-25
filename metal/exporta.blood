@@ -95,8 +95,8 @@ priv fn malla_metal(mut b: Vec<u8>, mut tam: motor.nativo.Zona, mut piel: Vec<u6
 // desplazamiento absoluto. Metal pone los tres planos al cargar la toma.
 pub fn exporta_metal(mut e: Escena, a: Ajustes, n: u32, pose: (f32, mut Escena) -> (), paso: Option<u32> = .None, curvas: bool = false, vecina: i32 = 0) -> Vec<u8>
 needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error } {
-    if a.trozos == 0 || a.reparto == 0 || a.reparto > 16 || a.detalle == 0 || a.detalle > 4 || a.cristal == 0 || a.cristal > 16 || (a.cache != 0 && a.cache != 16) || a.causticas > 4_194_240 ||
-       a.limpiar || a.estabiliza != 0 || !caben_muestras(a) || a.ancho == 0 || a.alto == 0 || a.muestras == 0 {
+    if a.trozos == 0 || a.reparto == 0 || a.reparto > 16 || a.detalle == 0 || a.detalle > 4 || a.cristal == 0 || a.cristal > 16 || a.cache > 0xFFFFFF || a.causticas > 4_194_240 ||
+       a.estabiliza != 0 || !caben_muestras(a) || a.ancho == 0 || a.alto == 0 || a.muestras == 0 {
         fail motor.gpu.Error { donde: "ajustes no admitidos en la instantánea de Metal", codigo: 0 }
     }
     if a.ancho > 32768 / a.detalle || a.alto > 32768 / a.detalle {
@@ -171,6 +171,7 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
     if a.guia && a.trozos >= 4 { opciones = opciones | GUIA }
     if a.ruleta && a.trozos >= 4 { opciones = opciones | RULETA }
     if a.cache != 0 && !a.exacto && !a.archivar && a.trozos >= 2 { opciones = opciones | CACHE }
+    if limpia_puntos(calculo) { opciones = opciones | PUNTOS }
     if usa_fotones(e, a) { opciones = opciones | FOTONES }
     let blender = e.luces_blender()
 
@@ -282,10 +283,11 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
     b.push_u32_le(plan.baldosas.len().to_u32())
     for valor in plan.baldosas { b.push_u32_le(valor) }
     if fotos != 0 { b.push_u64_le(fotos) }
-    b.push_u64_le(piel.len() / 8)
+    b.push_u32_le((piel.len() / 8).to_u32())
+    b.push_u32_le(a.cache)
     for d in piel { b.push_u64_le(d) }
     prefijo.u32(0x314D5452)
-    prefijo.u32(opciones)
+    prefijo.u32(opciones_1(opciones))
     prefijo.u32(no.to_u32())
     prefijo.u32(nm.to_u32())
     prefijo.u64(vk)
@@ -293,7 +295,8 @@ needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error 
     prefijo.u32(if blender { 1 } else { 0 })
     prefijo.u32((zt.uso / 8).to_u32())
     prefijo.u64(b.len())
-    prefijo.u64(funciones_luz.to_u64())
+    prefijo.u32(funciones_luz)
+    prefijo.u32(opciones_2(opciones))
     prefijo.u64(grado)
     assert prefijo.uso == 64
     let z = motor.nativo.Zona { base: base + 64, uso: 0, tam: TAM_TOMA }

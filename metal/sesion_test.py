@@ -23,6 +23,20 @@ def simula(entrada, pfm, directorio, png):
         for sufijo in ("", ".f2", ".f4"):
             for paso in ("", ".1", ".1.antes", ".1.despues"):
                 assert Path(str(entrada) + sufijo + paso).is_file()
+    if "METAL_ZONA" in os.environ:
+        apoyo = 0 if "METAL_BASE" in os.environ else 2
+        assert os.environ["METAL_ZONA"] == f"0,0,34,26,{apoyo}"
+        if apoyo == 0:
+            assert Path(os.environ["METAL_BASE"] + ".6").stat().st_size == ancho * alto * 36
+    if "METAL_PLANOS" in os.environ:
+        for ruta in entrada.parent.glob("toma.rtm*.cab"):
+            n, marcas = struct.unpack_from("<II", ruta.read_bytes(), 16)
+            carga = bytes((n+1,)) * (ancho * alto * (56 if marcas else 36))
+            anterior = os.environ.get("METAL_LEER_PLANOS")
+            if anterior and Path(f"{anterior}.{n}").exists():
+                assert Path(f"{anterior}.{n}").read_bytes() == carga
+            else:
+                Path(os.environ["METAL_PLANOS"] + f".{n}").write_bytes(carga)
     if "METAL_REVELAR" in os.environ:
         shutil.copyfile(os.environ["METAL_REVELAR"], pfm)
     else:
@@ -77,7 +91,57 @@ def prueba(b):
         assert r[8]["rescatados"] == 1 and r[8]["cambia"]["maximo"] > 0
         assert r[9]["quitados"] == 2 and r[12]["rescatados"] == 1
         assert r[13]["temblor"] == 0 and r[14]["enteros"] == 1
+        # Primer encuadre sin base, retoque con base, descarte de la imagen
+        # parcial al guardar y renovación completa con la misma zona visible.
+        zona = dict(orden="imagen", n=6, instantes=4, zona=[1, 2, 10, 15])
+        peticiones = [zona, dict(orden="cambia", camara=dict(fov=30)), zona,
+                      dict(orden="guarda", n=6, sale=plano), dict(zona, entera=True),
+                      dict(orden="guarda", n=6, sale=plano), dict(orden="sal")]
+        p = subprocess.run([tmp / "sesion", "64", "ventana"],
+                           input="".join(json.dumps(o) + "\n" for o in peticiones),
+                           text=True, capture_output=True, env=env, check=True, timeout=120)
+        r = [json.loads(s) for s in p.stdout.splitlines()]
+        assert [i for i, v in enumerate(r) if not v["ok"]] == [4], r
+        for i in (1, 3):
+            assert r[i]["aproximada"] and r[i]["trozos"] == 1 and r[i]["enteros"] == 0
+        assert r[5]["enteros"] == 1 and not r[5]["aproximada"] and r[5]["zona"] == zona["zona"]
+        prueba_crudos(tmp, env)
         print("ok   sesión (GPU simulada)")
+
+
+def prueba_crudos(tmp, env):
+    def ejecuta(*ordenes):
+        p = subprocess.run([tmp / "sesion", "64", "ventana"], env=env,
+                           input="".join(json.dumps(o) + "\n" for o in ordenes),
+                           text=True, capture_output=True, check=True, timeout=120)
+        return [json.loads(l) for l in p.stdout.splitlines()][1:]
+
+    for temporal in (False, True):
+        opciones = dict(n=3, instantes=2, estabiliza=int(temporal))
+        directo, comprimido = str(tmp / "d.crudo"), str(tmp / "c.crudo")
+        guardar = dict(orden="guarda", n=3)
+        r = ejecuta(dict(orden="imagen", **opciones),
+                    dict(guardar, sale=directo, comprime=False), dict(guardar, sale=comprimido))
+        assert all(x["ok"] for x in r), r
+        datos = Path(directo).read_bytes()
+        assert struct.unpack_from("<4s5I", datos) == (b"CNDL", 1, 64, 26, 3, int(temporal))
+        assert datos[144:] == b"\x04" * (64*26*(56 if temporal else 36))
+        z = Path(comprimido).read_bytes()
+        assert len(z) < len(datos) and struct.unpack_from("<I", z, 20)[0] == 2 + int(temporal)
+        malo = tmp / "cortado.crudo"
+        malo.write_bytes(z[:-1])
+        abre = dict(orden="recupera", de=comprimido, **opciones)
+        r = ejecuta(dict(abre, de=directo), abre, dict(abre, de=str(malo)), dict(abre, n=4),
+                    dict(orden="cambia", camara=dict(fov=39)), abre)
+        assert [x["ok"] for x in r] == [True, True, False, False, True, False], r
+        assert r[0]["rescatados"] == r[1]["rescatados"] == 1
+        salida = tmp / "ref.pfm"
+        for ruta in (directo, comprimido, malo):
+            p = subprocess.run([tmp / "exporta", "--extrae", ruta, salida, "64", "26", "3"],
+                               env=env, capture_output=True)
+            assert (p.returncode == 0) == (ruta != malo), p.stderr
+            assert salida.read_bytes() == b"PF\n64 26\n-1.0\n" + datos[144:144+64*26*12]
+        print("ok   CNDL", "con pasos" if temporal else "sin pasos")
 
 
 if __name__ == "__main__":

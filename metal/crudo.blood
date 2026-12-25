@@ -1,0 +1,88 @@
+// El mismo CNDL de motor/guardado.blood, incluidas las claves de trazador,
+// las comprobaciones de tamaño, la suma, la compresión y el orden de planos.
+namespace motor
+
+priv fn plantilla_metal(e: Escena, a: Ajustes, n: u32, ruta: str, pasos: bool)
+needs { std.sys.Fs } fails { std.sys.IoError } {
+    let d: Vec<u8> = Vec.filled(CAB_CRUDO, 0)
+    let f = FichaCrudo { fija: 0, dinamica: 0, pasos, vecinas: 0, camara: e.camara, revelado: e.revelado }
+    cabecera_crudo(mut d, Ajustes { ancho: a.ancho * a.detalle, alto: a.alto * a.detalle }, n, f, false)
+    std.sys.Fs.write_atomic(ruta, d.view_of())?
+}
+
+// El llamador conoce la versión Metal, los ajustes y el resumen de todas las
+// instantáneas. La reserva se limita con la resolución de la sesión.
+pub fn archivo_metal(modo: str, origen: str, destino: str, ancho: u64, alto: u64, numero: u64,
+                     version: u64, firma: u64, vecinas: u64, pasos: bool)
+needs { std.sys.Fs } fails { ErrorCrudo, std.sys.IoError } {
+    if ancho == 0 || alto == 0 || ancho > 32768 || alto > 32768 || numero > 0xFFFF_FFFF {
+        fail ErrorCrudo { que: "resolución o fotograma fuera de rango" }
+    }
+    let a = Ajustes { ancho: ancho.to_u32(), alto: alto.to_u32() }
+    let n = numero.to_u32()
+    let claves = Claves { escena: Clave { valor: version }, movimiento: version, puntos: version }
+    let b = std.sys.Fs.read_regular_bounded(origen, CAB_CRUDO + bytes_crudo(a, true))?
+    let d = std.bytes.Bytes.into_vec(move b)
+    if modo == "abrir" {
+        let l = desempaqueta_crudo(move d, a, n, claves, pasos)?
+        if l.ficha.dinamica != firma || l.ficha.vecinas != vecinas || l.ficha.pasos != pasos {
+            fail ErrorCrudo { que: "han cambiado la escena o sus vecinos" }
+        }
+        std.sys.Fs.write_atomic(destino, l.datos.view_of()[l.desde..l.datos.len()])?
+        return
+    }
+    if (modo != "directo" && modo != "zstd") || d.len() != CAB_CRUDO + bytes_crudo(a, pasos) {
+        fail ErrorCrudo { que: "modo o tamaño de planos incorrecto" }
+    }
+    std.bytes.store_u64_le_slice(mut d, 24, clave_para(claves, a, n, pasos).valor)
+    std.bytes.store_u64_le_slice(mut d, 32, firma)
+    std.bytes.store_u64_le_slice(mut d, 40, vecinas)
+    let suma = suma_crudo(d.view_of())
+    std.bytes.store_u64_le_slice(mut d, 136, suma)
+    let (f, comprimido) = lee_ficha(d.view_of(), a, n, claves, pasos)?
+    if f.pasos != pasos || comprimido { fail ErrorCrudo { que: "plantilla incorrecta" } }
+    let datos = empaqueta_crudo(move d, a, n, f, if modo == "zstd" { .Zstd } else { .Directo })
+    std.sys.Fs.write_atomic(destino, datos.view_of())?
+}
+
+// Referencia lineal de solo lectura. La clave identifica el programa de la GPU
+// original, así que no se instala esta imagen como caché del otro trazador.
+pub fn extrae_metal(origen: str, destino: str, ancho: u64, alto: u64, n: u64)
+needs { std.sys.Fs } fails { ErrorCrudo, std.sys.IoError } {
+    if ancho == 0 || alto == 0 || ancho > 32768 || alto > 32768 || n > 0xFFFF_FFFF {
+        fail ErrorCrudo { que: "resolución o fotograma fuera de rango" }
+    }
+    let px = ancho * alto
+    let b = std.sys.Fs.read_regular_bounded(origen, CAB_CRUDO + px * 56)?
+    let d = b.view_of()
+    if d.len() <= CAB_CRUDO || std.bytes.load_u32_le(d, 0) != INICIO_CRUDO || std.bytes.load_u32_le(d, 4) != VERSION_CRUDO
+        || std.bytes.load_u32_le(d, 8) != ancho.to_u32() || std.bytes.load_u32_le(d, 12) != alto.to_u32()
+        || std.bytes.load_u32_le(d, 16) != n.to_u32() || std.bytes.load_u32_le(d, 20) > (CON_PASOS | COMPRIMIDO)
+        || std.bytes.load_u32_le(d, 132) != 0 || std.bytes.load_u64_le(d, 136) != suma_crudo(d) {
+        fail ErrorCrudo { que: "cabecera, resolución, fotograma o suma incorrectos" }
+    }
+    let marcas = std.bytes.load_u32_le(d, 20)
+    let tam = px * (if (marcas & CON_PASOS) != 0 { 56u64 } else { 36u64 })
+    if (marcas & COMPRIMIDO) != 0 {
+        let v = std.compress.zstd.decompress(d[CAB_CRUDO..d.len()], tam) catch { _ => fail ErrorCrudo { que: "Zstd incorrecto" } }
+        extrae_luz(v.view_of(), tam, ancho, alto, destino)?
+    } else { extrae_luz(d[CAB_CRUDO..d.len()], tam, ancho, alto, destino)? }
+}
+
+priv fn extrae_luz(v: [u8], tam: u64, ancho: u64, alto: u64, destino: str)
+needs { std.sys.Fs } fails { ErrorCrudo, std.sys.IoError } {
+    if v.len() != tam { fail ErrorCrudo { que: "tamaño de planos incorrecto" } }
+    let fila = ancho * 12
+    let pfm: Vec<u8> = Vec.with_capacity_u8(fila * alto + 64)
+    pfm.push_bytes(std.bytes.of_str("PF\n$ancho $alto\n-1.0\n").view_of())
+    for y in 0..alto {
+        let inicio = (alto - 1 - y) * fila
+        for x in 0..ancho * 3 {
+            if !std.f32.is_finite(std.f32.from_bits(std.bytes.load_u32_le(v, inicio + 4 * x))) {
+                fail ErrorCrudo { que: "luz no finita" }
+            }
+        }
+        pfm.push_bytes(v[inicio..inicio + fila])
+    }
+    std.sys.Fs.write_atomic(destino, pfm.view_of())?
+}

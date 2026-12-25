@@ -15,6 +15,7 @@ class Temporal {
         uint32_t ancho = 0, alto = 0, trozos = 0, fases = 0;
         float obturador = 0;
         OpticaTemporal optica{};
+        float piso = 0;
     };
     Estado estado[9]{};
 
@@ -75,6 +76,22 @@ public:
     Temporal(id<MTLCommandQueue> cola_, NSString* ruta_, uint32_t radio, uint32_t previos)
         : cola(cola_), ruta(ruta_), plan(radio, previos) {}
 
+    void inicia(const Escena& e, Bufer datos, uint32_t fases, Bufer mapa) {
+        prepara(e);
+        uint32_t n = e.revelado.fotograma, h = plan.indice(n);
+        auto& f = estado[h];
+        auto tam = plan.bytes(e.ancho, e.alto);
+        if (!huecos[h] || huecos[h].length != tam) huecos[h] = reserva(cola.device, tam);
+        f = {n, e.ancho, e.alto, e.trozos, fases, e.obturador, OpticaTemporal::de(datos.contents, e.alto)};
+        mapas[h] = mapa;
+    }
+
+    void* pasos(const Escena& e) {
+        auto h = plan.indice(e.revelado.fotograma);
+        if (estado[h].fotograma != e.revelado.fotograma) falla("Falta la guía del crudo");
+        return static_cast<char*>(huecos[h].contents) + size_t(e.ancho) * e.alto * 8;
+    }
+
     // Las dos posturas ya llevan el desplazamiento de la cámara a cada lado
     // del corte. Solo se leen los vértices, las transformaciones y las cámaras.
     void movimiento(const Escena& e, Bufer datos, Acel escena, NSArray<Acel>* mallas,
@@ -83,13 +100,9 @@ public:
         if (!plan.radio) return;
         if ((fases != 1 && fases != 2 && fases != 4) || e.trozos > UINT32_MAX / fases ||
             (fuera && !mapa)) falla("Fases de movimiento no válidas");
-        prepara(e);
-        uint32_t n = e.revelado.fotograma, h = plan.indice(n);
+        inicia(e, datos, fases, mapa);
+        uint32_t h = plan.indice(e.revelado.fotograma);
         auto& f = estado[h];
-        auto tam = plan.bytes(e.ancho, e.alto);
-        if (!huecos[h] || huecos[h].length != tam) huecos[h] = reserva(cola.device, tam);
-        f = {n, e.ancho, e.alto, e.trozos, fases, e.obturador, OpticaTemporal::de(datos.contents, e.alto)};
-        mapas[h] = mapa;
         Bufer posturas = reserva(cola.device, 128 + 128 * e.objetos.size());
         Bufer vecinas[2]{};
         for (unsigned lado = 0; lado < 2; ++lado) {
@@ -127,6 +140,7 @@ public:
         uint32_t n = e.revelado.fotograma, h = plan.indice(n);
         if (estado[h].fotograma != n) falla("Falta el movimiento del fotograma");
         if (datos) estado[h].optica = OpticaTemporal::de(datos.contents, e.alto);
+        estado[h].piso = .05f / std::exp2(e.revelado.exposicion);
         plan.registra(n, e.toma);
         if (plan.previos) {
             pasa(planos, h, 2);
@@ -146,7 +160,7 @@ public:
         if (plan.previos) {
             for (int k : plan.ventana(n, plan.radio)) {
                 if (k < 0 || plan.limpio(k)) continue;
-                pasa(planos, k, 3, plan.previos);
+                pasa(planos, k, 3, plan.previos, estado[k].piso);
                 limpia.pasa_luz();
                 pasa(planos, k, 4);
                 plan.marca(k);

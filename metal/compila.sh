@@ -4,14 +4,17 @@ set -eu
 cd "$(dirname "$0")/.."
 out=salida/metal
 mkdir -p "$out"
-for prueba in escena muestreo pasos texturas revelar; do
+for prueba in planos zona escena muestreo pasos texturas revelar geometria; do
     "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror "metal/test_$prueba.cpp" -o "$out/test_$prueba"
 done
+"$out/test_geometria"
+"$out/test_zona"
 "$out/test_muestreo"
 "$out/test_texturas"
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 "$out/test_revelar" "$tmp/prueba.pfm"
+"$out/test_planos" "$tmp/planos"
 "$out/test_pasos"
 "${CXX:-c++}" -std=c++17 -O2 -Wall -Wextra -Werror metal/temporal_test.cpp -o "$out/test_temporal"
 "$out/test_temporal"

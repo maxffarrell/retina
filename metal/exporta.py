@@ -32,6 +32,7 @@ def main():
         shutil.copy(metal / "exporta.blood", src / "motor")
         shutil.copy(metal / "fotos.blood", src / "motor")
         shutil.copy(metal / "sesion.blood", src / "motor")
+        shutil.copy(metal / "crudo.blood", src / "motor")
         # Las funciones de montaje de cada corto son privadas de su espacio.
         for corto in ["feria", "ruidos", "carga", "vela"]:
             with (src / "cortos" / (corto + ".blood")).open("a", encoding="utf8") as f:

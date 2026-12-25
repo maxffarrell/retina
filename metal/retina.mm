@@ -4,9 +4,11 @@
 #import <CoreGraphics/CoreGraphics.h>
 #import <ImageIO/ImageIO.h>
 #include "muestreo.hpp"
+#include "zona.hpp"
 #include "pasos.hpp"
 
 #include "escena.hpp"
+#include "geometria_plan.hpp"
 #include "temporal_plan.hpp"
 #include "limpia.hpp"
 #include "pfm.hpp"
@@ -18,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include "planos.hpp"
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -73,13 +76,19 @@ Acel construye(Orden orden, MTLAccelerationStructureDescriptor *desc) {
     return acel;
 }
 
-Acel geometria(id<MTLCommandQueue> cola, const Escena &e, Bufer datos, NSMutableArray<Acel> *mallas) {
+Acel geometria(id<MTLCommandQueue> cola, const Escena &e, Bufer datos, NSMutableArray<Acel> *mallas,
+               NSArray<Acel> *previas = nil, const PlanGeometria& plan = {}) {
     // El desplazamiento de los vértices ha de ser múltiplo del paso en Metal.
     // Solo se copia para construir el BLAS cuando la exportación no lo cumple.
     // Libera los temporales por lotes incluso con miles de mallas.
     for (size_t lote = 0; lote < e.mallas.size(); lote += 64) @autoreleasepool {
-        Orden orden = [cola commandBuffer];
+        Orden orden = nil;
         for (size_t i = lote; i < std::min(e.mallas.size(), lote + 64); ++i) {
+            if (previas && plan.conserva[i]) {
+                [mallas addObject:[previas objectAtIndex:i]];
+                continue;
+            }
+            if (!orden) orden = [cola commandBuffer];
             const Malla &m = e.mallas[i];
             if (m.curvas) {
                 // Cada índice señala el primero de dos puntos con radio en el campo u.
@@ -127,7 +136,7 @@ Acel geometria(id<MTLCommandQueue> cola, const Escena &e, Bufer datos, NSMutable
             desc.geometryDescriptors = @[tri];
             [mallas addObject:construye(orden, desc)];
         }
-        ejecuta(orden);
+        if (orden) ejecuta(orden);
     }
 
     using Ficha = MTLAccelerationStructureUserIDInstanceDescriptor;
@@ -174,9 +183,13 @@ Programa carga(id<MTLDevice> gpu, NSString *ruta, NSString *nombre, const Escena
     id<MTLFunction> fn;
     if (e) {
         auto opciones = [MTLFunctionConstantValues new];
-        uint32_t segunda = estable ? e->revelado.detalle : uint32_t(e->cab.reservado1);
+        uint32_t segunda = estable ? e->revelado.detalle : e->cab.lamparas;
         [opciones setConstantValue:&e->cab.opciones type:MTLDataTypeUInt atIndex:0];
         if (estable || (e->cab.blender && !movimiento)) [opciones setConstantValue:&segunda type:MTLDataTypeUInt atIndex:1];
+        if ([nombre hasPrefix:@"trazador"]) {
+            uint32_t alta = e->cab.opciones_2;
+            [opciones setConstantValue:&alta type:MTLDataTypeUInt atIndex:2];
+        }
         fn = [lib newFunctionWithName:@"main0" constantValues:opciones error:&error];
     } else {
         fn = [lib newFunctionWithName:@"main0"];
@@ -272,18 +285,56 @@ void corrige_diagonales(id<MTLCommandQueue> cola, NSString* ruta, const Escena& 
     ejecuta(orden);
 }
 
+uint32_t ajuste(const char* nombre, uint32_t maximo);
+
+// El revelado y la óptica corresponden al final de la exposición también
+// al leer un crudo o al aplicar otro revelado sin trazar.
+Bufer postura_final(id<MTLDevice> gpu, const std::string& entrada, Escena& e, Bufer datos) {
+    const auto ultimo = e.trozos * e.turnos() - 1;
+    if (!e.paso || !ultimo) return datos;
+    auto b = lee(gpu, entrada + "." + std::to_string(ultimo));
+    auto final = analiza(b.contents, b.length);
+    e.paso = ultimo;
+    if (!e.siguiente(final)) falla("Postura final incompatible");
+    e = std::move(final);
+    return b;
+}
+
 void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada, Escena& e,
            Bufer datos, Bufer planos, Temporal* temporal, Limpiador* limpia) {
     auto gpu = cola.device;
     size_t plano = size_t(e.ancho)*e.alto*12;
     uint64_t base = planos.gpuAddress;
+    const char* anterior_crudo = std::getenv("METAL_BASE");
+    ZonaMetal recorte(e.ancho, e.alto, std::getenv("METAL_ZONA"), anterior_crudo != nullptr, e.reparto > 1);
+    if (anterior_crudo) {
+        auto archivo = std::string(anterior_crudo) + "." + std::to_string(e.revelado.fotograma);
+        std::ifstream f(archivo, std::ios::binary);
+        if (!f.read(static_cast<char*>(planos.contents), plano * 3))
+            falla("No se pudo leer el entorno de la zona");
+    }
     Bufer mapa = nil;
     if (!e.baldosas.empty()) {
         mapa = reserva(gpu, e.baldosas.size()*4);
         std::memcpy(mapa.contents, e.baldosas.data(), mapa.length);
     }
+    const auto sufijo = "." + std::to_string(e.revelado.fotograma);
+    if (const char* previo = std::getenv("METAL_LEER_PLANOS")) {
+        auto archivo = std::string(previo) + sufijo;
+        // En una ventana temporal pueden faltar vecinos. Solo esos se trazan.
+        if (std::ifstream(archivo, std::ios::binary)) {
+            datos = postura_final(gpu, entrada, e, datos);
+            if (temporal) temporal->inicia(e, datos, e.fases, mapa);
+            lee_planos(archivo, plano / 12, planos.contents, temporal ? temporal->pasos(e) : nullptr);
+            if (temporal) temporal->guarda(e, planos, *limpia, datos);
+            else if (limpia) limpia->pasa();
+            return;
+        }
+    }
     auto programa = carga(gpu, ruta, e.cab.blender ? @"trazador_luces.metallib" : @"trazador.metallib", &e);
     Muestreo m(e);
+    // El cuarto plano fuera de la zona puede conservar el resultado del limpiador.
+    if (m.rebaja && anterior_crudo) std::memset(static_cast<char*>(planos.contents) + plano * 3, 0, plano);
     Programa pr = m.ruleta ? carga(gpu, ruta, @"ruleta.metallib") : nil;
     Programa pg = m.guia ? carga(gpu, ruta, @"guia.metallib") : nil;
     Programa pc = m.cache ? carga(gpu, ruta, @"cache.metallib") : nil;
@@ -309,27 +360,42 @@ void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada,
     p.guia = guia.gpuAddress;
     p.cache = cache.gpuAddress;
     p.ruleta = ruleta.gpuAddress;
-    uint32_t lado = uint32_t(e.cab.reservado1 >> 32);
-    p.cache_px = (m.exponente << 24) | (lado ? lado : 16);
+    p.cache_px = m.cache_px();
     // La ronda indirecta emplea 64 hilos por grupo en trazador.comp.
     if (pa && programa.maxTotalThreadsPerThreadgroup < 64) falla("No caben 64 hilos para reparto");
     NSUInteger ancho = std::min<NSUInteger>(8, programa.maxTotalThreadsPerThreadgroup);
     NSUInteger alto = std::min<NSUInteger>(8, programa.maxTotalThreadsPerThreadgroup / ancho);
     auto grupo = MTLSizeMake(ancho, alto, 1);
+    const bool reutiliza = !std::getenv("METAL_REUTILIZAR") || ajuste("METAL_REUTILIZAR", 1);
+    size_t repetidas = 0, conjuntos = 0;
     double gpu_ms = 0;
     for (uint32_t envio = 0; envio < e.trozos*e.turnos(); ++envio) @autoreleasepool {
 
-        // Con posturas distintas se sustituyen las tablas y la aceleración.
+        // Cambian las tablas pero sólo se reconstruye la geometría modificada.
         // Los planos y el aprendizaje siguen vivos durante toda la exposición.
         if (envio && e.paso) {
-            datos = lee(gpu, entrada + "." + std::to_string(envio));
-            Escena nueva = analiza(datos.contents, datos.length);
+            Bufer siguiente = lee(gpu, entrada + "." + std::to_string(envio));
+            Escena nueva = analiza(siguiente.contents, siguiente.length);
             if (!e.siguiente(nueva)) falla("Instantes incompatibles o desordenados");
+            if (!e.mismo_programa(nueva)) {
+                programa = carga(gpu, ruta, nueva.cab.blender ? @"trazador_luces.metallib" : @"trazador.metallib", &nueva);
+                if (programa.maxTotalThreadsPerThreadgroup < grupo.width * grupo.height)
+                    falla("El nuevo trazador no admite el grupo de hilos");
+            }
+            nueva.reubica(siguiente.contents, siguiente.gpuAddress, base, base + plano, base + plano * 2);
+            dobla(cola, ruta, nueva, siguiente);
+            PlanGeometria plan;
+            if (reutiliza) plan = PlanGeometria(e, datos.contents, nueva, siguiente.contents);
+            datos = siguiente;
             e = std::move(nueva);
-            e.reubica(datos.contents, datos.gpuAddress, base, base + plano, base + plano * 2);
-            mallas = [NSMutableArray array];
-            dobla(cola, ruta, e, datos);
-            escena = geometria(cola, e, datos, mallas);
+            repetidas += plan.repetidas;
+            if (plan.conjunto) {
+                ++conjuntos;
+            } else {
+                NSMutableArray<Acel> *actuales = [NSMutableArray array];
+                escena = geometria(cola, e, datos, actuales, reutiliza ? mallas : nil, plan);
+                mallas = actuales;
+            }
         }
         auto toma = static_cast<char *>(datos.contents) + 64;
         p.toma = datos.gpuAddress + 64;
@@ -344,10 +410,12 @@ void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada,
             std::memcpy(toma + 136, &muestra, 4);
             std::memcpy(toma + 160, &trozo, 4);
             gpu_ms += luz.lanza(cola, datos, escena, mallas, p, fotos);
-            const size_t w = ronda && ronda != 22 ? e.ancho/2 : e.ancho;
-            const size_t h = ronda >= 18 && ronda < 22 ? e.alto/2 : e.alto;
+            const auto z = recorte.para(envio / e.turnos());
+            const auto d = z.hilos(ronda);
+            const size_t w = d.ancho, h = d.alto;
+            p.desde[0] = d.x;
             for (size_t y = 0; y < h; y += m.filas) @autoreleasepool {
-                p.desde[1] = uint32_t(y);
+                p.desde[1] = d.y + uint32_t(y);
                 for (uint32_t r = 0; r < m.rondas; ++r) {
                     p.ronda = ronda + r;
                     Bufer anterior = r ? colas[(r - 1) & 1] : nil;
@@ -386,8 +454,9 @@ void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada,
             }
             if ((envio+1) % e.turnos()) continue;
             if (trozo + 1 == m.trozos) continue;
-            if (pa) gpu_ms += actualiza(cola, pa, planos, {p.toma, 0, 0, e.ancho, e.alto},
-                                        MTLSizeMake(m.zx, m.zy, 1), MTLSizeMake(8, 8, 1), datos);
+            if (pa) gpu_ms += actualiza(cola, pa, planos, {p.toma, z.x, z.y, z.ancho, z.alto},
+                                        MTLSizeMake((z.ancho+15)/16, (z.alto+15)/16, 1),
+                                        MTLSizeMake(8, 8, 1), datos);
             if (m.actualiza_ruleta(trozo))
                 gpu_ms += actualiza(cola, pr, ruleta, {p.ruleta, e.ancho, e.alto, trozo, 0},
                                     MTLSizeMake((m.bx + 7) / 8, (m.by + 7) / 8, 1), MTLSizeMake(8, 8, 1));
@@ -403,14 +472,20 @@ void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada,
                                  e.fases, mapa, ronda == 22);
         }
     }
+    if (m.rebaja) gpu_ms += quita_puntos(cola, ruta, e, planos);
     auto t2 = Reloj::now();
     if (limpia && e.fases == 2) corrige_diagonales(cola, ruta, e, planos, mapa);
+    if (const char* salida = std::getenv("METAL_PLANOS"))
+        escribe_planos(std::string(salida) + sufijo, plano / 12, planos.contents,
+                       temporal ? temporal->pasos(e) : nullptr);
     if (temporal) temporal->guarda(e, planos, *limpia, datos);
     else if (limpia) limpia->pasa();
     using Ms = std::chrono::duration<double, std::milli>;
     std::fprintf(stderr, "%s %ux%u %u x %u muestras | BLAS/TLAS inicial %.3f ms | exposición %.3f ms (GPU %.3f ms)\n",
                  gpu.name.UTF8String, e.ancho, e.alto, e.trozos, e.muestras*e.partes,
                  Ms(t1 - t0).count(), Ms(t2 - t1).count(), gpu_ms);
+    if (e.paso > 1)
+        std::fprintf(stderr, "Estructuras reutilizadas | BLAS %zu | TLAS %zu\n", repetidas, conjuntos);
 }
 
 uint32_t ajuste(const char* nombre, uint32_t maximo) {
@@ -439,6 +514,7 @@ void render(const char *entrada, const char *salida, const char *directorio, con
     uint32_t radio = ajuste("METAL_ESTABILIZA", 4), previos = ajuste("METAL_PREVIOS", 4);
     if (previos + radio > 4 || (previos && !radio)) falla("Ventana temporal incorrecta");
     if (const char* archivo = std::getenv("METAL_REVELAR")) {
+        datos = postura_final(gpu, entrada, e, datos);
         lee_pfm(archivo, e.ancho, e.alto, static_cast<float*>(planos.contents));
     } else {
         std::unique_ptr<Limpiador> limpia;
