@@ -47,7 +47,7 @@ priv struct Estable {
     revelados: Vec<Revelado>
 }
 
-priv fn prepara_estable(mut g: motor.gpu.Gpu, mut al: motor.gpu.Almacen, a: Ajustes, spv: Shaders, opciones: u32, mallas: Vec<MallaGpu>, objetos: Vec<ObjetoGpu>, e: Escena, n_huesos: u64, n_pesos: u64) -> Estable
+priv fn prepara_estable(mut g: motor.gpu.Gpu, mut al: motor.gpu.Almacen, a: Ajustes, spv: Shaders, opciones: u64, mallas: Vec<MallaGpu>, objetos: Vec<ObjetoGpu>, e: Escena, n_huesos: u64, n_pesos: u64) -> Estable
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
     let tras = if a.limpiar { std.num.min(a.estabiliza, MAX_ESTABLE).to_u64() } else { 0u64 }
     let previos = if tras > 0 && !a.archivar { std.num.min(a.previos.to_u64(), MAX_ESTABLE.to_u64() - tras) } else { 0u64 }
@@ -81,8 +81,8 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
             revelados.push(Revelado {})
         }
     }
-    let movimiento = if radio > 0 { g.tuberia_con_curvas(spv.movimiento, opciones, g.barridas)? } else { motor.gpu.Tuberia.vacia() }
-    let junta = if radio > 0 { g.tuberia_especializada(spv.estabiliza, opciones, a.detalle)? } else { motor.gpu.Tuberia.vacia() }
+    let movimiento = if radio > 0 { g.tuberia_con_curvas(spv.movimiento, opciones_1(opciones), g.barridas, 0, opciones_2(opciones))? } else { motor.gpu.Tuberia.vacia() }
+    let junta = if radio > 0 { g.tuberia_especializada(spv.estabiliza, opciones_1(opciones), a.detalle)? } else { motor.gpu.Tuberia.vacia() }
     Estable {
         radio, previos, limpio, fases: Vec.filled(huecos.len(), 1), mapas_paso: Vec.filled(huecos.len(), 0)
         movimiento
@@ -251,7 +251,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
             let h = k % cuantos
             if r.estable.limpio[h] || r.estable.camaras[h].toma != r.estable.camaras[yo % cuantos].toma { continue }
             let juntos = ventana(r, k, r.estable.previos)
-            let _ = pasa_estable(mut r, juntos, h, 3, r.estable.previos, 0.0)?
+            let _ = pasa_estable(mut r, juntos, h, 3, r.estable.previos, 0.05 / std.f32.pow(2.0, r.estable.revelados[h].exposicion))?
             if r.limpiador is .Some(l) { l.pasa_luz()? }
             let dir: [u64; 1] = [r.estable.huecos[h].dir]
             let _ = pasa_estable(mut r, dir, h, 4, 0, 0.0)?

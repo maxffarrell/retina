@@ -1,7 +1,7 @@
 namespace motor
 
 priv fn base_prueba_crudo() -> Claves {
-    Claves { escena: Clave { valor: 0x1234_5678_0000_0001 }, movimiento: 42 }
+    Claves { escena: Clave { valor: 0x1234_5678_0000_0001 }, movimiento: 42, puntos: 7 }
 }
 
 priv fn ejemplo_crudo(a: Ajustes, n: u32, pasos: bool, formato: FormatoCrudo) -> Vec<u8> {

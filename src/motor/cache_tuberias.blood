@@ -41,10 +41,11 @@ priv fn mezcla_bytes(h: u64, v: [u8]) -> u64 {
 }
 
 /// Firma de todos los programas SPIR-V cargados junto con el camino y el modo de hebras.
-priv fn clave_shaders_tuberias(spv: Shaders, camino: motor.gpu.Camino, barridas: bool) -> u64 {
+priv fn clave_shaders_tuberias(spv: Shaders, camino: motor.gpu.Camino, barridas: bool, segunda: u32 = 0) -> u64 {
     let h: u64 = 0x4341_4E44_494C_0001
     h = mezcla_u64(h, match camino { .Automatico => 0u64, .Calculo => 1, .Rayos => 2, .Ser => 3 })
     h = mezcla_u64(h, if barridas { 1u64 } else { 0 })
+    if segunda != 0 { h = mezcla_u64(h, segunda.to_u64()) }
     h = mezcla_bytes(h, spv.trazador.view_of())
     h = mezcla_bytes(h, spv.rayos.view_of())
     h = mezcla_bytes(h, spv.ser.view_of())
@@ -142,18 +143,20 @@ priv fn carpeta_cache_tuberias() -> Option<str> needs { std.sys.Env } {
     )
 }
 
-priv fn nombre_cache_tuberias(id: motor.gpu.IdentidadGpu, camino: motor.gpu.Camino, barridas: bool) -> str {
+priv fn nombre_cache_tuberias(id: motor.gpu.IdentidadGpu, camino: motor.gpu.Camino, barridas: bool, segunda: u32 = 0) -> str {
     let modo = match camino { .Automatico => "auto", .Calculo => "calc", .Rayos => "rayos", .Ser => "ser" }
-    "t_${id.fabricante}_${id.dispositivo}_${id.controlador}_${modo}_${if barridas { 1u32 } else { 0 }}.vkcache"
+    // Alternar una escena con opciones nuevas y otra antigua conserva ambas cachés.
+    let sufijo = if segunda == 0 { "" } else { "_op2_$segunda" }
+    "t_${id.fabricante}_${id.dispositivo}_${id.controlador}_${modo}_${if barridas { 1u32 } else { 0 }}$sufijo.vkcache"
 }
 
 /// Abre la caché de tuberías de Vulkan si está activada, cargando el archivo previo cuando es válido.
-priv fn abre_cache_disco(mut g: motor.gpu.Gpu, spv: Shaders, activa: bool) -> CacheDisco
+priv fn abre_cache_disco(mut g: motor.gpu.Gpu, spv: Shaders, activa: bool, segunda: u32) -> CacheDisco
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.Env } {
     if !activa { return CacheDisco {} }
     let .Some(carpeta) = carpeta_cache_tuberias() else { return CacheDisco {} }
-    let clave = clave_shaders_tuberias(spv, g.camino, g.barridas)
-    let ruta = std.path.join(carpeta, nombre_cache_tuberias(g.identidad, g.camino, g.barridas))
+    let clave = clave_shaders_tuberias(spv, g.camino, g.barridas, segunda)
+    let ruta = std.path.join(carpeta, nombre_cache_tuberias(g.identidad, g.camino, g.barridas, segunda))
     let previo: Vec<u8> = std.sys.Fs.read(ruta) catch { std.sys.IoError { .. } => [] }
     if desempaqueta_cache_tuberias(previo.view_of(), g.identidad, clave) is .Some(datos) {
         let hash = hash_datos_cache(datos.view_of())

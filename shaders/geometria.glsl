@@ -10,10 +10,20 @@ vec3 aparta(vec3 p, vec3 n) {
   vec3 q = intBitsToFloat(floatBitsToInt(p) + ivec3(p.x < 0. ? -o.x : o.x, p.y < 0. ? -o.y : o.y, p.z < 0. ? -o.z : o.z));
   return mix(q, p + n * 1.5258789e-5, lessThan(abs(p), vec3(.03125)));
 }
+// La posición del impacto puede estar junto al origen aunque se haya
+// calculado con vértices grandes. detalle() da el margen de esa cara.
+float g_margen;
+vec3 salida_cara(vec3 p, vec3 n) {
+  return fma(vec3(g_margen), n, p);
+}
+
 vec3 coseno(vec2 u) { float r = sqrt(u.x), f = 2. * PI * u.y; return vec3(r * cos(f), r * sin(f), sqrt(max(0., 1. - u.x))); }
 
-// Los bits de funciones() en render.blood permiten eliminar lo que la escena no utiliza.
+// Las dos palabras de funciones() en shaders.blood permiten eliminar lo que la escena no utiliza.
+// La constante 1 es propia de cada programa (por ejemplo, las lámparas de Blender).
 layout(constant_id = 0) const uint OPCIONES = 0u;
+layout(constant_id = 2) const uint OPCIONES_2 = 0u;
+const bool CON_METAL_RUGOSO = (OPCIONES_2 & 4u) != 0u;   // metal con más de 0,55 de rugosidad (`llano`, en reflejo.glsl). Los bits 1 y 2 están reservados
 const bool CON_NORMALES_PLANAS = (OPCIONES & 536870912u) != 0u;
 const bool CON_TEXTURAS = (OPCIONES & 1u) != 0u;
 const bool CON_ALFA = (OPCIONES & 2u) != 0u;
@@ -37,7 +47,8 @@ const bool CON_FILTRO_PIXEL = (OPCIONES & 16777216u) != 0u;
 const bool CON_GRANOS = (OPCIONES & 131072u) != 0u;    // piel de granitos mojados (granos.glsl)
 const bool CON_HOJA = (OPCIONES & 8388608u) != 0u;   // láminas que dejan pasar luz difusa: hojas, pétalos, papel
 const bool CON_GUIA = (OPCIONES & 33554432u) != 0u;   // el primer rebote aprende de dónde viene la luz (guia.glsl)
-const bool CON_CACHE = (OPCIONES & 67108864u) != 0u;   // los rebotes leen la luz ya encontrada por otros en el mismo sitio (cache.glsl)
+const bool CON_CACHE = !EXACTO && (OPCIONES & 67108864u) != 0u;   // los rebotes leen la luz ya encontrada por otros en el mismo sitio (cache.glsl)
+const bool CON_PUNTOS = EXACTO && (OPCIONES & 67108864u) != 0u; // en exacto no hay caché, y ese bit dice que antes de limpiar se rebajan los puntos sueltos (puntos.glsl)
 const bool CON_BUSCA_CIELO =(OPCIONES & 4194304u) != 0u;   // foto del cielo con partes que destacan: se buscan aparte (cielo.glsl)
 const bool CON_FAROLES = (OPCIONES & 65536u) != 0u;   // luces lejanas que se buscan a través de la lente (lente.glsl)
 const bool CON_MOV_CAM = (OPCIONES & 2097152u) != 0u; // interpolación continua de cámara dentro del obturador
@@ -69,9 +80,23 @@ Golpe detalle(rayQueryEXT q) {
   uvec3 t = uvec3(ix.d[3 * k], ix.d[3 * k + 1], ix.d[3 * k + 2]);
   Vert A = Verts(I.verts).d[t.x], B = Verts(I.verts).d[t.y], C = Verts(I.verts).d[t.z];
   float w = 1. - b.x - b.y;
-  g.p = M * vec4(w * A.p + b.x * B.p + b.y * C.p, 1.);
-  vec3 no = cross(B.p - A.p, C.p - A.p);
-  g.ng = normalize(no * mat3(W));
+  vec3 ab = B.p - A.p, ac = C.p - A.p;
+  // Sumar A y la traslación al final reduce el error al cancelar términos grandes.
+  vec3 v = A.p + fma(vec3(b.x), ab, b.y * ac);
+  g.p = mat3(M) * v + M[3];
+  vec3 no = cross(ab, ac);
+  vec3 nw = no * mat3(W);
+  float esc = inversesqrt(dot(nw, nw));
+  g.ng = nw * esc;
+  // Cota por componente, en metros. Se proyecta sobre la normal geométrica.
+  // El último término cubre el error de intersección incluso si la cara
+  // está a altura cero. esc * length(no) pasa esa distancia al mundo.
+  // Se duplica solo ese término para no separar de más las sombras.
+  vec3 caja = max(abs(A.p), max(abs(B.p), abs(C.p)));
+  vec3 r = abs(M[0]) * caja.x + abs(M[1]) * caja.y + abs(M[2]) * caja.z;
+  vec3 m = max(abs(g.p), r + abs(M[3]));
+  float lado = max(caja.x, max(caja.y, caja.z));
+  g_margen = 2.3841858e-7 * (dot(abs(g.ng), m) + (2. * esc) * length(no) * lado);
   // Sin NORMAL glTF pide normales planas. Usar los bordes actuales cubre
   // también huesos y formas sin duplicar todos los vértices de la malla.
   if (CON_NORMALES_PLANAS && all(equal(A.n, vec3(0.)))) g.ns = g.ng;

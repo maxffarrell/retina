@@ -79,7 +79,7 @@ priv fn funciones_lamparas(luces: Vec<Lampara>) -> u32 {
 }
 
 priv fn requiere_luces_blender(m: Material) -> bool {
-    m.cara_emisora != .Ambas || m.direccion_emision != .Uv
+    m.cara_emisora != .Ambas || m.direccion_emision != .Uv || (m.fino && m.reflejo_fresnel is .Some(_))
 }
 
 /// Si alguna lámpara o tarjeta usa una opción de Blender que solo entienden los programas de `Shaders.lee_para`.

@@ -85,62 +85,73 @@ priv fn programas_para(spv: Shaders, camino: motor.gpu.Camino, archivar: bool) -
         piel: if archivar { spv.piel.clone() } else { [] }, revelado: [], estabiliza: [] }
 }
 
-// Mismos bits que en geometria.glsl.
-priv const IMAGENES: u32 = 1
-priv const ALFA: u32 = 2
-priv const SIN_SOMBRA: u32 = 4
-priv const HUMO: u32 = 8
-priv const SUELO: u32 = 16
-priv const TELA: u32 = 32
-priv const PELO: u32 = 64
-priv const TUBOS: u32 = 128
-priv const CAJAS: u32 = 256
-priv const CORNEA_MIXTA: u32 = 512
-priv const IMAGENES_VK: u32 = 1024
-priv const PATRONES_BASE: u32 = 2048
-priv const FINO_LLAMA: u32 = 4096
-priv const EMISION_MAPA: u32 = 8192
-priv const FAROLES: u32 = 65536
-priv const GRANOS: u32 = 131072
+// En CPU se reúnen los 64 bits. Al crear cada tubería pasan a las dos
+// palabras de geometria.glsl, dejando la constante 1 libre para cada programa.
+priv fn opciones_1(bits: u64) -> u32 { (bits & 0xFFFF_FFFF).to_u32() }
+priv fn opciones_2(bits: u64) -> u32 { (bits >> 32).to_u32() }
+
+priv const IMAGENES: u64 = 1
+priv const ALFA: u64 = 2
+priv const SIN_SOMBRA: u64 = 4
+priv const HUMO: u64 = 8
+priv const SUELO: u64 = 16
+priv const TELA: u64 = 32
+priv const PELO: u64 = 64
+priv const TUBOS: u64 = 128
+priv const CAJAS: u64 = 256
+priv const CORNEA_MIXTA: u64 = 512
+priv const IMAGENES_VK: u64 = 1024
+priv const PATRONES_BASE: u64 = 2048
+priv const FINO_LLAMA: u64 = 4096
+priv const EMISION_MAPA: u64 = 8192
+priv const FAROLES: u64 = 65536
+priv const GRANOS: u64 = 131072
 /// Pelo más fino que un píxel: se enciende con `detalle` 2 o más. Sin ello, el programa es el de siempre y no cuesta nada.
-priv const PELO_FINO: u32 = 262144
-priv const LAMPARAS: u32 = 524288
-priv const EXACTO: u32 = 1048576
-priv const FILTRO_PIXEL: u32 = 16777216
-priv const NORMALES_PLANAS: u32 = 536870912
-priv const TEXELES_ORIGINALES: u32 = 1073741824
-priv const RELIEVE_BLENDER: u32 = 16384
+priv const PELO_FINO: u64 = 262144
+priv const LAMPARAS: u64 = 524288
+priv const EXACTO: u64 = 1048576
+priv const FILTRO_PIXEL: u64 = 16777216
+priv const NORMALES_PLANAS: u64 = 536870912
+priv const TEXELES_ORIGINALES: u64 = 1073741824
+priv const RELIEVE_BLENDER: u64 = 16384
 
 /// La foto del cielo tiene partes que destacan (cielo.blood). Lo decide la carga, no la escena.
-priv const BUSCA_CIELO: u32 = 4194304
+priv const BUSCA_CIELO: u64 = 4194304
 
 /// El primer rebote aprende de dónde viene la luz (guia.glsl). También lo decide la carga.
-priv const GUIA: u32 = 33554432
+priv const GUIA: u64 = 33554432
 
 /// Los rebotes leen la luz que ya han encontrado otros en el mismo sitio (cache.glsl). Lo decide la carga.
-priv const CACHE: u32 = 67108864
+priv const CACHE: u64 = 67108864
+
+/// En modo exacto no hay caché, y el mismo bit pide apuntar la muestra más fuerte de cada píxel (puntos.glsl). Lo decide la carga.
+priv const PUNTOS: u64 = CACHE
 
 /// La ruleta solo necesita recoger medidas si se ha pedido y puede aprender.
-priv const RULETA: u32 = 134217728
+priv const RULETA: u64 = 134217728
 
 /// Caminos desde una fuente a una superficie mate a través de cristal macizo.
-priv const FOTONES: u32 = 268435456
+priv const FOTONES: u64 = 268435456
 
 /// Láminas que dejan pasar luz difusa.
-priv const HOJA: u32 = 8388608
+priv const HOJA: u64 = 8388608
 
 /// Cámara continua dentro del obturador.
-priv const MOV_CAM: u32 = 2097152
+priv const MOV_CAM: u64 = 2097152
 
 /// Algún material lleva barniz. Fuera del modo exacto está siempre puesto.
-priv const BARNIZ: u32 = 32768
+priv const BARNIZ: u64 = 32768
 
 /// Algún material deja entrar la luz (`translucido`). Fuera del modo exacto está siempre puesto.
-priv const DENTRO: u32 = 2147483648
+priv const DENTRO: u64 = 2147483648
+
+/// Algún metal puede pasar de 0,55 de rugosidad: parte de su reflejo se sortea por coseno. Es de la segunda palabra, que tiene
+/// reservados los dos primeros bits.
+priv const METAL_RUGOSO: u64 = 4u64 << 32
 
 /// Lo que un material necesita que lleve el trazador.
-priv fn funciones_de(m: Material) -> u32 {
-    let bits: u32 = 0
+priv fn funciones_de(m: Material, anteriores: u64 = 0) -> u64 {
+    let bits = anteriores
     let patron = m.patron.numero()
     if m.con_texturas() {
         bits = bits | IMAGENES
@@ -166,11 +177,18 @@ priv fn funciones_de(m: Material) -> u32 {
     bits
 }
 
-priv fn funciones(e: Escena) -> u32 {
-    let bits: u32 = if e.humos.len() > 0 || e.bruma.densidad != 0.0 { HUMO } else { 0 }
+/// Los patrones cambian la rugosidad del material. Los mapas solo la bajan. No va en `funciones_de` porque se puede encender con la
+/// escena abierta (`amplia_metal`).
+priv fn metal_rugoso(m: Material) -> bool { m.metal > 0.0 && (m.rugosidad > 0.55 || m.patron.numero() != 0) }
+
+priv fn funciones(e: Escena) -> u64 {
+    let bits: u64 = if e.humos.len() > 0 || e.bruma.densidad != 0.0 { HUMO } else { 0 }
     if e.humos.len() > 0 { bits = bits | CAJAS }
     if e.lamparas.len() > 0 { bits = bits | LAMPARAS }
-    for m in e.materiales { bits = bits | funciones_de(m) }
+    for m in e.materiales {
+        bits = funciones_de(m, bits)
+        if metal_rugoso(m) { bits = bits | METAL_RUGOSO }
+    }
     for m in e.mallas {
         if m.curvas { bits = bits | PELO }
         if m.normales_planas() { bits = bits | NORMALES_PLANAS }
@@ -182,24 +200,28 @@ priv fn funciones(e: Escena) -> u32 {
 }
 
 /// Lo que se puede añadir con la escena ya cargada. El resto (texturas, alfa, faroles, humos, pelo) necesita sitio reservado.
-priv const ADAPTABLES: u32 = SIN_SOMBRA | HUMO | SUELO | TELA | CORNEA_MIXTA | PATRONES_BASE | FINO_LLAMA | GRANOS | HOJA | BARNIZ | DENTRO
+priv const ADAPTABLES: u64 = SIN_SOMBRA | HUMO | SUELO | TELA | CORNEA_MIXTA | PATRONES_BASE | FINO_LLAMA | GRANOS | HOJA | BARNIZ | DENTRO |
+    METAL_RUGOSO
+
+priv fn opciones_adaptadas(actuales: u64, pedidas: u64) -> u64 {
+    actuales | (pedidas & ADAPTABLES)
+}
 
 /// Rehace el trazador si la escena `e` usa algo que no llevaba. No quita nada: volver atrás no cuesta.
 pub fn Render.adapta(mut r: Render, e: Escena) needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs } fails { motor.gpu.Error } {
-    let faltan = funciones(e) & ADAPTABLES & (r.r.opciones ^ 0xFFFF_FFFF)
-    if faltan == 0 { return }
+    let todas = opciones_adaptadas(r.r.opciones, funciones(e))
+    if todas == r.r.opciones { return }
     let t0 = std.perf.now_ns()
-    let todas = r.r.opciones | faltan
     r.g.termina_envios()?
     let nuevo = trazador_de(mut r.g, r.spv, todas, r.r.lamparas)?
     let movimiento = if r.estable.movimiento.activa() {
-        r.g.tuberia_con_curvas(r.spv.movimiento, todas, r.g.barridas) catch { err => {
+        r.g.tuberia_con_curvas(r.spv.movimiento, opciones_1(todas), r.g.barridas, 0, opciones_2(todas)) catch { err => {
             r.g.suelta_tuberia(nuevo)
             fail err
         } }
     } else { motor.gpu.Tuberia.vacia() }
     if r.causticas is .Some(c) {
-        let t = r.g.tuberia_con_curvas(r.spv.fotones, todas, r.g.barridas) catch { err => {
+        let t = r.g.tuberia_con_curvas(r.spv.fotones, opciones_1(todas), r.g.barridas, 0, opciones_2(todas)) catch { err => {
             r.g.suelta_tuberia(nuevo)
             r.g.suelta_tuberia(movimiento)
             fail err
@@ -217,10 +239,23 @@ pub fn Render.adapta(mut r: Render, e: Escena) needs { std.Unsafe, motor.nativo.
 }
 
 /// El trazador que mejor le va a esta gráfica.
-priv fn trazador_de(mut g: motor.gpu.Gpu, spv: Shaders, opciones: u32, lamparas: u32) -> motor.gpu.Tuberia
+priv fn trazador_de(mut g: motor.gpu.Gpu, spv: Shaders, opciones: u64, lamparas: u32) -> motor.gpu.Tuberia
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
-    if g.camino != .Calculo { return g.tuberia_rayos(spv.trazador, opciones, g.barridas, lamparas)? }
-    g.tuberia_con_curvas(spv.trazador, opciones, g.barridas, lamparas)?
+    let baja = opciones_1(opciones)
+    let alta = opciones_2(opciones)
+    if g.camino != .Calculo { return g.tuberia_rayos(spv.trazador, baja, g.barridas, lamparas, alta)? }
+    g.tuberia_con_curvas(spv.trazador, baja, g.barridas, lamparas, alta)?
+}
+
+// Una pose puede volver rugoso un metal que no lo era. Con el trazador de antes la luz sería la misma, pero con mucho más ruido.
+priv fn amplia_metal(mut r: Render)
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
+    if (r.r.opciones & METAL_RUGOSO) != 0 { return }
+    r.g.termina_envios()?
+    let nuevo = trazador_de(mut r.g, r.spv, r.r.opciones | METAL_RUGOSO, r.r.lamparas)?
+    r.g.suelta_tuberia(r.trazador)
+    r.trazador = nuevo
+    r.r.opciones = r.r.opciones | METAL_RUGOSO
 }
 
 // Una pose puede encender por primera vez la visibilidad a cámara o cambiar

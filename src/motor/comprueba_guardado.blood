@@ -213,6 +213,37 @@ fails { motor.gpu.Error, motor.ErrorCrudo, std.sys.IoError, image.Error } {
     }
 }
 
+// En modo exacto, al limpiar se rebajan antes los puntos sueltos (puntos.glsl): lo guardado con limpieza no vale sin ella, ni al revés.
+priv fn separa_limpieza(modo: str, carpeta: str)
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.tasks.Tasks }
+fails { motor.gpu.Error, motor.ErrorCrudo, std.sys.IoError, image.Error } {
+    let spv = motor.Shaders.lee("shaders")?
+    for limpiar in [false, true] {
+        let e = escena()
+        let a = motor.Ajustes { ancho: 192, alto: 80, trozos: 3, muestras: 2, rebotes: 1, exacto: true, archivar: true, limpiar, validar: true }
+        let r = motor.Render.nuevo(a, e, spv)?
+        defer r.cierra()
+        let propio = if limpiar { "exacto-con" } else { "exacto-sin" }
+        let otro = if limpiar { "exacto-sin" } else { "exacto-con" }
+        if modo == "escribe" {
+            let _ = r.fotograma(mut e, 5, { s, mut x => postura(s, mut x) })?
+            let _ = r.guarda_crudo(5, "$carpeta/$propio.crudo", .Directo)?
+            std.sys.Fs.write("$carpeta/$propio.png", r.png()?)?
+        } else {
+            let distinto = false
+            r.abre_crudo(5, "$carpeta/$otro.crudo") catch {
+                motor.ErrorCrudo { que } => { distinto = que.contains("clave del crudo") }
+                _ => ?
+            }
+            assert distinto
+            r.abre_crudo(5, "$carpeta/$propio.crudo")?
+            let _ = r.revela_crudo(5, .None)?
+            comprueba(r, "$carpeta/$propio.png")?
+            std.sys.Stdio.write_out("bien en exacto, guardado $otro no se abre $propio\n")?
+        }
+    }
+}
+
 // Con este movimiento se entrelazarían dos posturas por trozo. Al archivar
 // se traza una sola y el crudo debe servir con o sin limpieza al abrirlo.
 priv fn cruza_limpieza(modo: str, carpeta: str)
@@ -257,6 +288,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Env, std.sys.Fs } fails { std
             try {
                 for radio in [0u32, 3] { ejecuta(args[0], radio, carpeta)? }
                 cruza_limpieza(args[0], carpeta)?
+                separa_limpieza(args[0], carpeta)?
                 0
             } catch {
                 motor.gpu.Error { donde, codigo } => { std.sys.Stdio.eprintln("$donde ($codigo)"); 1 }

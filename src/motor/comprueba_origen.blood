@@ -1,0 +1,78 @@
+// Un suelo puede ocupar kilómetros y pasar por el origen de la escena.
+// ./c.ps1 motor.comprueba_origen.main
+// ./gpu.ps1 './salida/motor.comprueba_origen.exe'
+namespace motor.comprueba_origen
+
+priv fn v(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+// La normal geométrica está inclinada respecto a dos ejes. Una traslación
+// de la instancia compensa la altura de los vértices en el segundo caso.
+priv fn escena(lado: f32, desplaza: bool, vidrio: bool) -> motor.Escena {
+    let e = motor.Escena.nueva()
+    e.camara = motor.Camara { ojo: v(0.0, 5.0, 2.0), mira: math.Vec3.ZERO, fov: 23.0 }
+    let n = v(0.0, 0.91796815, 0.3966541)
+    let t = if desplaza { n.scale(lado) } else { math.Vec3.ZERO }
+    let m = motor.Malla.vacia()
+    for i in 0..4 {
+        let x = if i % 2 == 0 { -lado } else { lado }
+        let y = if i < 2 { -lado } else { lado }
+        let p = v(x, y * n.z, -y * n.y).sub(t)
+        motor.formas.vertice(mut m, p, n, 0.0, 0.0)
+    }
+    m.indices = [0, 1, 2, 2, 1, 3]
+    let id = e.malla(m)
+    let blanco = math.Vec3.ONE
+    let negro = math.Vec3.ZERO
+    let superficie = if vidrio {
+        // Con índice uno la primera cara deja pasar la raíz del color, aquí 0,5.
+        e.cielo = motor.Cielo { cenit: blanco, horizonte: blanco, suelo: blanco, radio_sol: 0.0 }
+        motor.Material { base: math.Vec3.splat(0.25), ior: 1.0, cristal: 1.0, rugosidad: 0.0 }
+    } else {
+        // Bajo un sol de potencia pi y perpendicular al plano, el difuso blanco da 1.
+        e.cielo = motor.Cielo { cenit: negro, horizonte: negro, suelo: negro, sol: n, luz_sol: math.Vec3.splat(3.14159265), radio_sol: 0.0 }
+        motor.Material { base: blanco, ior: 1.0, rugosidad: 1.0 }
+    }
+    let mate = e.material(superficie)
+    let _ = e.objeto(id, mate, math.Transform.from_translation(t))
+    e
+}
+
+priv fn pruebas() -> u8
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error } {
+    let mal = 0u8
+    for (lado, desplaza, vidrio) in [(1000.0f32, false, false), (1000.0, true, false), (30.0, true, true), (1000.0, true, true)] {
+        let e = escena(lado, desplaza, vidrio)
+        let a = motor.Ajustes { ancho: 96, alto: 96, detalle: 2, trozos: 4, muestras: 4, rebotes: 3,
+            obturador: 0.0, exacto: true, limpiar: false, validar: true }
+        let r = motor.Render.nuevo(a, e, motor.Shaders.lee("shaders")?)?
+        defer r.cierra()
+        let _ = r.fotograma(mut e, 0, { _, mut _x => () })?
+        let esperado = if vidrio { 0.5f32 } else { 1.0f32 }
+        let peor = 0.0f32
+        // luz_en lee el plano de trazado a su resolución interna, antes de revelar.
+        let paso = r.a.ancho / 3
+        for i in 0..9 {
+            let luz = r.luz_en((i % 3).to_u32() * paso, (i / 3).to_u32() * paso, paso)?
+            let error = std.f32.abs(luz.x - esperado)
+            if !std.f32.is_finite(error) || error > peor { peor = error }
+        }
+        let bien = peor < 0.001
+        if !bien { mal += 1 }
+        std.sys.Stdio.write_out("${if bien { "bien" } else { "MAL" }} suelo $lado, desplazado $desplaza, vidrio $vidrio, error máximo $peor\n")?
+    }
+    mal
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    provide { std.Unsafe, std.tasks.PoolTasks } {
+        provide { motor.nativo.Win, motor.nativo.Llama } {
+            pruebas() catch {
+                motor.gpu.Error { donde, codigo } => {
+                    std.sys.Stdio.eprintln("$donde ($codigo)")
+                    99
+                }
+                _ => ?
+            }
+        }
+    }
+}

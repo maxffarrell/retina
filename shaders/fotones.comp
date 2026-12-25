@@ -242,12 +242,12 @@ void main() {
     if (rebota) {
       d = reflect(d, h);
       if (dot(d, ng) <= 0.) return;
-      o = aparta(g.p, ng);
+      o = salida_cara(g.p, ng);
     } else {
       d = refract(d, h, 1. / e);
       if (dot(d, d) < .5 || dot(d, ng) >= 0.) return;
       d = normalize(d);
-      o = aparta(g.p, -ng);
+      o = salida_cara(g.p, -ng);
       // El camino de la cámara tiñe al entrar. Desde la fuente es al salir.
       if (!fuera) flujo *= s.base;
       flujo /= e*e;

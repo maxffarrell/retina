@@ -87,6 +87,15 @@ test "lo guardado con una semilla no vale para otra" {
         // las de siempre conservan su firma
         for s in [0u32, 1, 2, 24637, 65535] { assert con_semilla(f, Ajustes { semilla: s }) == f ^ (s.to_u64() << 33) }
         assert con_semilla(f, Ajustes { semilla_fija: true }) == f ^ (65536u64 << 33)
+        // en modo normal da igual si se limpia o no; en exacto, no: al limpiar se rebajan antes los puntos sueltos
+        for s in SEMILLAS {
+            assert con_semilla(f, Ajustes { semilla: s, limpiar: false }) == con_semilla(f, Ajustes { semilla: s })
+            assert con_semilla(f, Ajustes { semilla: s, limpiar: false, exacto: true }) == con_semilla(f, Ajustes { semilla: s })
+            // con la ruleta no se rebajan: usan el mismo sitio
+            assert con_semilla(f, Ajustes { semilla: s, ruleta: true, exacto: true }) == con_semilla(f, Ajustes { semilla: s })
+            vistas.push(con_semilla(f, Ajustes { semilla: s, exacto: true }))
+        }
+        vistas.push(con_semilla(f, Ajustes { semilla_fija: true, exacto: true }))
     }
     for i in 0..vistas.len() { for j in 0..i { assert vistas[i] != vistas[j] } }
 }

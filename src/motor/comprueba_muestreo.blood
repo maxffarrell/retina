@@ -1,10 +1,15 @@
-// Una bola y un suelo grises bajo un cielo sin sol. Comprueba dos cosas de los números al azar:
+// Una bola y un suelo grises bajo un cielo sin sol, y una sala cerrada. Comprueba tres cosas de los números al azar:
 // - De plástico: las muestras se reparten bien entre las capas del material. Con 128 veces más, el ruido tiene que bajar bastante
 //   más de las raíz(128) = 11 veces que daría el puro azar. Si la capa y la dirección de un rebote se sortean por separado, a cada
 //   capa le tocan direcciones al azar y se nota aquí.
 // - De metal y con dos rebotes, que nunca se cortan: el modo normal no gasta números de más en decidir cortes que no hay. En esa
 //   escena no usa ninguna aproximación, así que tiene que dar lo mismo que el exacto.
+// - En una sala de metal blanco muy rugoso, los rebotes no se multiplican unos a otros hasta dar puntos miles de veces más fuertes
+//   que la lámpara. Es lo que sale de abrir un GLB cuyos materiales solo traen el nombre.
 namespace motor.comprueba_muestreo
+
+// Medido en una L4: 6,7 sorteando solo con las normales visibles y 0,22 con parte de los rebotes por coseno
+priv const LIMITE_SALA: f64 = 1.0
 
 priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
 
@@ -20,15 +25,46 @@ priv fn bola_y_suelo(metal: f32) -> motor.Escena {
     e
 }
 
+/// Seis paredes de metal blanco y una bombilla.
+priv fn sala_blanca(rugosidad: f32 = 1.0) -> motor.Escena {
+    let e = motor.Escena.nueva()
+    e.cielo = motor.Cielo { cenit: math.Vec3.ZERO, horizonte: math.Vec3.ZERO, suelo: math.Vec3.ZERO }
+    e.camara = motor.Camara { ojo: v3(-1.6, 1.4, 1.7), mira: v3(0.6, 1.1, -0.8), fov: 55.0 }
+    let blanco = e.material(motor.Material { base: v3(1.0, 1.0, 1.0), rugosidad, metal: 1.0 })
+    let filamento = e.material(motor.Material { base: math.Vec3.ZERO, emision: v3(20.0, 20.0, 20.0) })
+    for (c, l) in [(v3(0.0, -0.1, 0.0), v3(4.4, 0.2, 4.4)), (v3(0.0, 2.9, 0.0), v3(4.4, 0.2, 4.4)), (v3(-2.1, 1.4, 0.0), v3(0.2, 3.2, 4.4)),
+        (v3(2.1, 1.4, 0.0), v3(0.2, 3.2, 4.4)), (v3(0.0, 1.4, -2.1), v3(4.4, 3.2, 0.2)), (v3(0.0, 1.4, 2.1), v3(4.4, 3.2, 0.2))] {
+        let pared = e.malla(motor.formas.caja(l, 0.002, 1))
+        let _ = e.objeto(pared, blanco, math.Transform.from_translation(c))
+    }
+    let bombilla = e.malla(motor.formas.esfera(12, 8))
+    let _ = e.objeto(bombilla, filamento, math.Transform.from_translation(v3(1.2, 2.3, 1.2)).mul(math.Transform.from_scale(v3(0.08, 0.08, 0.08))))
+    e
+}
+
 /// Lo que se ve, en luz lineal. Sin limpiar ni juntar nada: solo lo que trazan los rayos.
 priv fn toma(metal: f32, pide: motor.Ajustes) -> Vec<u8>
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error } {
-    let e = bola_y_suelo(metal)
+    retrata(bola_y_suelo(metal), pide)?
+}
+
+/// Con `luego`, el primer material cambia a esa rugosidad con la escena ya abierta.
+priv fn retrata(move e: motor.Escena, pide: motor.Ajustes, luego: f32 = -1.0) -> Vec<u8>
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error } {
     let aj = motor.Ajustes { ancho: 256, alto: 144, trozos: 8, obturador: 0.0, limpiar: false, validar: true, ..pide }
     let r = motor.Render.nuevo(aj, e, motor.Shaders.lee("shaders")?)?
     defer r.cierra()
+    if luego >= 0.0 { e.materiales[0].rugosidad = luego }
     let _ = r.fotograma(mut e, 0, { _, mut _x => () })?
     r.pfm()?
+}
+
+priv fn media(a: Vec<u8>) -> f64 {
+    let n = 256 * 144 * 3
+    let cabeza = a.len() - n * 4
+    let s: f64 = 0.0
+    for i in 0..n { s += std.f32.from_bits(std.bytes.load_u32_le(a, cabeza + 4 * i)).to_f64() }
+    s / n.to_f64()
 }
 
 priv fn separa(a: Vec<u8>, b: Vec<u8>) -> f64 {
@@ -64,7 +100,14 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Stdio, std.sys
     // cada gráfica puede redondear los suyos a su manera.
     let iguales = cambia < 0.01
     std.sys.Stdio.write_out("${if iguales { "bien" } else { "MAL" }} $nombre: con dos rebotes, normal y exacto se separan $cambia veces lo que dos semillas\n")?
-    (if bien { 0u8 } else { 1u8 }) + (if iguales { 0u8 } else { 1u8 })
+    let s = motor.Ajustes { camino, muestras: 8, rebotes: 16, exacto: true, semilla: 1 }
+    let una = retrata(sala_blanca(), s)?
+    let ruidosa = separa(una.clone(), retrata(sala_blanca(), motor.Ajustes { semilla: 2, ..s })?) / media(una)
+    let quieta = ruidosa < LIMITE_SALA
+    let tarde = separa(una.clone(), retrata(sala_blanca(0.3), s, 1.0)?)
+    std.sys.Stdio.write_out("${if quieta { "bien" } else { "MAL" }} $nombre: en una sala de metal blanco dos semillas se separan $ruidosa veces la luz media\n")?
+    std.sys.Stdio.write_out("${if tarde == 0.0 { "bien" } else { "MAL" }} $nombre: la misma sala, si el metal se vuelve rugoso con la escena abierta, se separa $tarde\n")?
+    (if bien { 0u8 } else { 1u8 }) + (if iguales { 0u8 } else { 1u8 }) + (if quieta { 0u8 } else { 1u8 }) + (if tarde == 0.0 { 0u8 } else { 1u8 })
 }
 
 pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {

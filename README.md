@@ -171,18 +171,45 @@ python benchmark/carga.py 5 ../before . scene.glb --imagen
 
 ## Run it
 
-You need Blood 0.0.19, Clang 16 or newer, the Vulkan SDK, [Open Image Denoise](https://www.openimagedenoise.org/) 2.5 and a GPU with ray tracing (`VK_KHR_ray_query`). It has only been tested on NVIDIA: an RTX 5070 on Windows and a Tesla T4 on Linux.
+You need [Blood 0.0.23](https://github.com/anomalyco/blood/releases/tag/v0.0.23), Clang 16 or newer, the [Vulkan SDK](https://vulkan.lunarg.com/sdk/home), [Open Image Denoise](https://www.openimagedenoise.org/) 2.5, [FFmpeg](https://ffmpeg.org/) for the videos and a GPU with ray tracing (`VK_KHR_ray_query`). It has only been tested on NVIDIA: an RTX 5070 on Windows and a Tesla T4 on Linux.
 
-On Windows, put the tools in `.tools/blood`, `.tools/llvm`, `.tools/vksdk` and `.tools/oidn` (see [`entorno.ps1`](entorno.ps1)), then:
+### Windows 10 or 11
+
+Install the tools. The second line is Microsoft's C++ tools and the Windows SDK, several GB that Blood needs to link:
 
 ```powershell
+winget install Git.Git Microsoft.PowerShell LLVM.LLVM KhronosGroup.VulkanSDK Gyan.FFmpeg
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--wait --passive --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+Open a new PowerShell 7 window (`pwsh`). Blood and Open Image Denoise go inside the project:
+
+```powershell
+git clone https://github.com/BenGFly/retina.git
+cd retina
+mkdir .tools/blood, .tools/oidn
+curl.exe -Lo .tools/blood.zip https://github.com/anomalyco/blood/releases/download/v0.0.23/blood-0.0.23-windows-x86_64.zip
+curl.exe -Lo .tools/oidn.zip https://github.com/RenderKit/oidn/releases/download/v2.5.1/oidn-2.5.1.x64.windows.zip
+tar -xf .tools/blood.zip -C .tools/blood
+tar -xf .tools/oidn.zip -C .tools/oidn --strip-components 1
+```
+
+Then compile and render the candle short:
+
+```powershell
+. ./entorno.ps1                                           # finds the tools, once per window
+blood pkg fetch                                           # two Blood packages, only the first time
 ./shaders.ps1                                             # GPU programs
 ./c.ps1 cortos.vela.main                                  # the candle short
 ./salida/cortos.vela.exe 0 371 1 1920 16 2 salida/candle  # first, last, step, width, instants, samples, folder
 ./video.ps1 salida/candle salida/candle.mp4
 ```
 
-On Linux, [`herramientas/colab/prepara.sh`](herramientas/colab/prepara.sh) installs what is needed on a clean Ubuntu machine.
+To keep LLVM and the Vulkan SDK out of the system, put them in `.tools/llvm` and `.tools/vksdk`: those come first.
+
+### Linux
+
+[`herramientas/colab/prepara.sh`](herramientas/colab/prepara.sh) installs what is needed on a clean Ubuntu machine.
 
 ## State
 

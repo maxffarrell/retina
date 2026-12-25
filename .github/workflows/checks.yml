@@ -3,7 +3,7 @@
 # GitHub's machines have no graphics card, so nothing here renders and a green check says nothing about the picture.
 # That part is done by hand on a real card: see CONTRIBUTING.md.
 #
-# Only Linux: Blood 0.0.19 was not published for Windows. The work is in .github/checks.sh, to run it at home too.
+# Only Linux for now. The work is in .github/checks.sh, to run it at home too.
 name: Checks
 
 on:
@@ -55,7 +55,7 @@ jobs:
         with:
           path: |
             .tools/linux
-            ~/.cache/blood/pkgs
+            ~/.cache/blood/v1/pkgs
           key: ${{ steps.tool.outputs.key }}
 
       - name: Tools
@@ -68,7 +68,7 @@ jobs:
         with:
           path: |
             .tools/linux
-            ~/.cache/blood/pkgs
+            ~/.cache/blood/v1/pkgs
           key: ${{ steps.tool.outputs.key }}
 
       - name: ${{ matrix.name }}

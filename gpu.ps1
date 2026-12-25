@@ -3,19 +3,19 @@
 # Úsalo siempre que lances un render o midas tiempos: dos a la vez falsean las medidas de los dos.
 param([Parameter(Mandatory)][string]$Orden, [int]$EsperaMax = 1800)
 . "$PSScriptRoot\entorno.ps1"
-New-Item -ItemType Directory -Force "$RetinaRaiz\salida" | Out-Null
+New-Item -ItemType Directory -Force "$RetinaTurno\salida" | Out-Null
 # Si alguien está usando el PC para otra cosa, aquí no se lanza nada: `salida\pc_ocupado.txt` lleva desde qué hora. Usa Colab.
-function Test-Ocupado { $f = "$RetinaRaiz\salida\pc_ocupado.txt"; (Test-Path $f) -and (Get-Date) -ge [datetime](Get-Content $f -TotalCount 1) }
+function Test-Ocupado { $f = "$RetinaTurno\salida\pc_ocupado.txt"; (Test-Path $f) -and (Get-Date) -ge [datetime](Get-Content $f -TotalCount 1) }
 $t = [Diagnostics.Stopwatch]::StartNew(); $cerrojo = $null
 # Por orden de llegada: cada uno deja su papeleta en salida\gpu.cola, que Windows borra sola si el programa muere
-$cola = "$RetinaRaiz\salida\gpu.cola"; New-Item -ItemType Directory -Force $cola | Out-Null
+$cola = "$RetinaTurno\salida\gpu.cola"; New-Item -ItemType Directory -Force $cola | Out-Null
 $yo = '{0:d15}_{1}' -f [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds(), $PID
 $papeleta = [IO.File]::Create("$cola\$yo", 1, [IO.FileOptions]::DeleteOnClose)
 while (-not $cerrojo) {
   if (Test-Ocupado) { throw 'Alguien está usando la gráfica (salida\pc_ocupado.txt): hazlo en Colab, herramientas\colab\LEEME.md' }
   $antes = [IO.Directory]::GetFiles($cola) | ForEach-Object { Split-Path -Leaf $_ } | Sort-Object | Select-Object -First 1
   if ($antes -and $antes -lt $yo) { Start-Sleep -Milliseconds 200; if ($t.Elapsed.TotalSeconds -gt $EsperaMax) { throw 'La gráfica sigue ocupada' }; continue }
-  try { $cerrojo = [IO.File]::Open("$RetinaRaiz\salida\gpu.turno", 'OpenOrCreate', 'ReadWrite', 'None') }
+  try { $cerrojo = [IO.File]::Open("$RetinaTurno\salida\gpu.turno", 'OpenOrCreate', 'ReadWrite', 'None') }
   catch { if ($t.Elapsed.TotalSeconds -gt $EsperaMax) { throw 'La gráfica sigue ocupada' }; Start-Sleep -Milliseconds 200 }
 }
 $papeleta.Close()

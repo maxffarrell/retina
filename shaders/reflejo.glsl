@@ -82,12 +82,16 @@ vec3 toma_pelusa(Pelusa p, vec3 o, vec2 u) {
   return vec3(t * w.x + vec2(-t.y, t.x) * w.y, w.z);
 }
 // Superficie opaca en su sistema local (n = z): pelusa + barniz + reflejo + difuso
-struct Capas { vec3 lisa, espejo, barniz; vec3 dif, f0, mas; float a, ac, bz, pd, ps, pc, pt; Pelusa pelo; vec3 pasa; float ph, eta, albedo, albedo_barniz, mas_barniz; };   // pasa: color de la luz que cruza una lámina; ph: con qué frecuencia se sigue
+struct Capas { vec3 lisa, espejo, barniz; vec3 dif, f0, mas; float a, ac, bz, pd, ps, pc, pt; Pelusa pelo; vec3 pasa; float ph, eta, albedo, albedo_barniz, mas_barniz, llano; };   // pasa: color de la luz que cruza una lámina; ph: con qué frecuencia se sigue; llano: parte del reflejo que se sortea como si fuera mate
 // `co` es el coseno de quien mira con la normal del reflejo y `cb`, con la del barniz
 Capas capas(Sup s, float co, float cb) {
   Capas c; c.lisa = vec3(0., 0., 1.); c.espejo = c.barniz = c.lisa; c.a = max(s.rug * s.rug, 1e-3); c.ac = max(s.barniz_rug * s.barniz_rug, 1e-3); c.bz = CON_BARNIZ ? s.barniz : 0.;
   float r = (s.ior - 1.) / (s.ior + 1.); c.f0 = mix(vec3(r * r), s.base, s.metal); c.dif = s.base * (1. - s.metal); c.ph = 0.; if (CON_HOJA) { c.pasa = (s.marcas & M_HOJA_INDEPENDIENTE) != 0u ? s.hoja * s.radio : c.dif * s.hoja * s.radio; c.dif *= 1. - s.hoja; } if (CON_SUELO && s.f0.x >= 0.) c.f0 = s.f0;
   c.eta = 0.; c.albedo = 0.;
+  // El reflejo cuenta también los rebotes entre microcaras (`mas`), que reparten la luz casi como algo mate. Sorteado solo con las
+  // normales visibles, en un metal muy rugoso cada rebote pesa de 0 a 3, y en una sala de metal los pesos se multiplican. Con parte
+  // de los rebotes por coseno, la varianza de uno baja de 0,96 a 0,11 con rugosidad 1. Por debajo de 0,55 no se gana nada.
+  c.llano = CON_METAL_RUGOSO ? s.metal * .8 * smoothstep(.55, .9, s.rug) : 0.;
   c.mas_barniz = 1.; c.albedo_barniz = 0.;
   if (EXACTO && CON_BARNIZ && c.bz > 0.) { vec2 capa = capa_dielectrica(s.barniz_rug, cb, 1.5, .2); c.albedo_barniz = c.bz * capa.x; c.mas_barniz = capa.y; }
   float wc = !CON_BARNIZ ? 0. : EXACTO ? c.albedo_barniz : c.bz * schlick(vec3(.04), cb).x, ws, resto = 1.;
@@ -203,6 +207,7 @@ vec3 evalua_capas(Capas c, vec3 o, vec3 i, float sin_difuso, bool del_espejo, ou
   float ci = alumbra ? i.z : 0.;
   float co = refleja ? oz : 1.;
   pdf += c.ps * D / ((1. + lo) * 4. * co) + c.pd * ci / PI;
+  if (c.llano > 0. && refleja) pdf += c.ps * c.llano * (iz / PI - D / ((1. + lo) * 4. * co));
   if (CON_RELIEVE_BLENDER) {
     c.dif *= sombra_relieve(c.lisa, i);
     // Como en Cycles, la prueba del lado de la cara se aplica al evaluar
@@ -212,6 +217,13 @@ vec3 evalua_capas(Capas c, vec3 o, vec3 i, float sin_difuso, bool del_espejo, ou
   vec3 f = vec3(bar) + (1. - Fc) * (F * c.mas * D * G2 / (4. * co) + c.dif * (1. - capa) * (1. - sin_difuso) * ci / PI);
   if (CON_TELA && c.pt > 0.) { float r = peina(c.pelo, o, i); f = f * c.pelo.resto + c.pelo.color * r; pdf += c.pt * r; }
   return f;
+}
+
+// Si este rebote del reflejo se sortea por coseno. Deja `u` repartido otra vez entre 0 y 1. La densidad está en evalua_capas.
+bool sortea_llano(Capas c, inout vec2 u) {
+  if (c.llano <= 0.) return false;
+  bool llano = u.x < c.llano; u.x = llano ? sobrante(u.x, 0., c.llano) : sobrante(u.x, c.llano, 1.);
+  return llano;
 }
 
 vec3 evalua(Capas c, vec3 o, vec3 i, float sin_difuso, out float pdf) {

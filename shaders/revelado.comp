@@ -23,7 +23,9 @@ vec3 agx(vec3 v) {
   v = b + (a - b) * clamp(abs(fract(h + vec3(1., 2. / 3., 1. / 3.)) * 6. - 3.) - 1., 0., 1.);
   return clamp(mat3(6.14571, -0.770812, -0.496903, -2.24889, 4.00619, -0.766771, -0.705737, -0.0736548, 4.4288) * v, 0., 1.);
 }
+#include "puntos.glsl"
 void main() {
+  if (pc.modo == 4u) { puntos_mide(); return; }   // antes que nada: dentro se esperan unos a otros
   uvec2 p = gl_GlobalInvocationID.xy; if (any(greaterThanEqual(p, pc.ra))) return; uint k = p.y * pc.ra.x + p.x; vec2 uv = (vec2(p) + .5) / vec2(pc.ra), t = 1. / vec2(pc.rde);
   if (pc.modo == 3u) {   // antes de limpiar, un hilo por píxel de salida
     // En el cuadrado de 2 × 2, cada diagonal vio una postura distinta.
@@ -44,6 +46,7 @@ void main() {
     }
     return;
   }
+  if (pc.modo == 5u) { puntos_rebaja(p, k); return; }
   if (pc.modo == 0u) {   // encoge
     vec3 c = .25 * toma(pc.de, pc.rde, uv); for (int i = 0; i < 4; i++) { vec2 s = vec2(i & 1, i >> 1) * 2. - 1.; c += .125 * toma(pc.de, pc.rde, uv + s * t) + .0625 * toma(pc.de, pc.rde, uv + 2. * s * t); }
     Vec3s(pc.a).d[k] = min(c, vec3(400.));

@@ -4,6 +4,28 @@ priv fn programas_prueba() -> Shaders {
     Shaders { trazador: [1, 2, 3], piel: [4], revelado: [5], movimiento: [6], estabiliza: [7] }
 }
 
+test "al adaptar un material se respetan las dos palabras del trazador" {
+    let inicio = IMAGENES | (1u64 << 32) | (2u64 << 32) | (1u64 << 63)
+    let pide = funciones_de(Material { sin_sombra: true }, inicio)
+    assert opciones_1(pide) == 5 && opciones_2(pide) == 0x8000_0003
+    let actuales = opciones_adaptadas(inicio, SIN_SOMBRA | ALFA)
+    assert actuales == pide
+    assert opciones_adaptadas(actuales, 0) == actuales
+    assert opciones_adaptadas(ALFA, (1u64 << 32)) == ALFA
+}
+
+test "la clave del crudo distingue la segunda palabra incluso con la primera a cero" {
+    let e = Escena.nueva()
+    let spv = programas_prueba()
+    let base = claves_de(e, spv, 0).escena.valor
+    let brillo = claves_de(e, spv, (1u64 << 32)).escena.valor
+    assert base != brillo
+    assert base != claves_de(e, spv, 1u64 << 63).escena.valor
+    assert brillo != claves_de(e, spv, IMAGENES).escena.valor
+    assert brillo != claves_de(e, spv, (2u64 << 32)).escena.valor
+    assert brillo == claves_de(e, spv, (1u64 << 32) | SIN_SOMBRA).escena.valor
+}
+
 test "clave del crudo: solo los programas y ajustes que afectan a los rayos" {
     let a = Ajustes {}
     let e = Escena.nueva()
@@ -20,10 +42,20 @@ test "clave del crudo: solo los programas y ajustes que afectan a los rayos" {
     assert k != clave_para(c, Ajustes { fps: 25.0, ..a }, 123, true).valor
     assert k != clave_para(c, Ajustes { obturador: 0.1, ..a }, 123, true).valor
     assert k == clave_para(c, Ajustes { validar: true, limpiar: false, estabiliza: 2, losa: 64, ..a }, 123, true).valor
+    // En modo exacto, al limpiar se rebajan antes los puntos sueltos: lo guardado ya no es lo mismo
+    let exacta = Ajustes { exacto: true, ..a }
+    let sin = Ajustes { limpiar: false, ..exacta }
+    let x = clave_para(c, exacta, 123, true).valor
+    let q = clave_para(c, sin, 123, true).valor
+    assert x != q
     assert k != clave_para(claves_de(e, spv, IMAGENES_VK), a, 123, true).valor
-    spv.revelado[0] += 1
     spv.estabiliza[0] += 1
     assert k == clave_para(claves_de(e, spv, 0), a, 123, true).valor
+    spv.revelado[0] += 1
+    assert q == clave_para(claves_de(e, spv, 0), sin, 123, true).valor
+    assert k == clave_para(claves_de(e, spv, 0), a, 123, true).valor
+    assert x != clave_para(claves_de(e, spv, 0), exacta, 123, true).valor
+    spv.revelado[0] -= 1
     spv.movimiento[0] += 1
     assert k != clave_para(claves_de(e, spv, 0), a, 123, true).valor
     assert j == clave_para(claves_de(e, spv, 0), a, 123, false).valor

@@ -58,6 +58,11 @@ test "cache de tuberias: invalida al cambiar grafica, controlador, uuid o shader
     assert desempaqueta_cache_tuberias(paq.view_of(), id, clave2).is_none()
     assert clave_shaders_tuberias(spv, .Ser, false) != clave
     assert clave_shaders_tuberias(spv, .Rayos, true) != clave
+    let otra = clave_shaders_tuberias(spv, .Rayos, false, 1)
+    assert otra != clave && otra != clave_shaders_tuberias(spv, .Rayos, false, 2)
+    assert clave_shaders_tuberias(spv, .Rayos, false, 0) == clave
+    assert desempaqueta_cache_tuberias(paq.view_of(), id, otra).is_none()
+    assert nombre_cache_tuberias(id, .Rayos, false, 1) != nombre_cache_tuberias(id, .Rayos, false)
 }
 
 test "cache de tuberias: ignora archivos vacios, truncados o corrompidos" {

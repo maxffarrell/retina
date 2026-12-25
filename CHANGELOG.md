@@ -20,6 +20,7 @@ Everything since the first upload (`3a0cee8`, 23 December 2026). How much each t
 - An object can be hidden from the camera and still show in reflections and cast shadows (`en_camara: false`), or stop blocking direct light (`da_sombra: false`). Both are on by default and can change during the film, or in a live session.
 - Images can be read the way Blender reads them (`Textura.texeles`): only the original picture, with color blended before it is turned into light, and with 16 or 32 bits per channel. With `exacto: true`, a normal map read that way is also lit as in Cycles. Nothing changes unless you ask for it.
 - Lamps can follow the light settings of Blender: a disc that always faces the lit point, linear or constant falloff, smoothing up close, a limit of bounces, no shadow, no multiple importance, or visible to the camera. A glowing card can shine from one side only, or take its colors from the direction of the reflection or of the viewer. For these scenes, load the GPU programs with `Shaders.lee_para("shaders", e.luces_blender())`. The rest use the same programs as before.
+- Window glass that reflects by angle and side, as a Fresnel node between Transparent and Glossy in Blender: `Material.reflejo_fresnel` is the color of the reflection. Without it, thin glass stays as it was.
 - `Glb.abre_con_mapas` opens a GLB and ignores vertex colors in the materials you name, for exporters that bake them into an image.
 - `exacto: true` turns every approximation off.
 - GLB: lights and more materials are read, and a scene can be saved as GLB.
@@ -43,6 +44,7 @@ Everything since the first upload (`3a0cee8`, 23 December 2026). How much each t
 - Better choice of lamps when there are many.
 - Glossy, varnished and layered surfaces have less noise with the same rays. With `exacto: true`, 7 to 8 % less error after denoising in the same time.
 - With `exacto: true`, more light paths go on after two bounces. With the change above, 9 to 12 % less error in the same time, but the same samples take 12 % longer.
+- With `exacto: true`, fewer stray dots after denoising. A path that finds a lot of light by chance leaves one bright pixel, and the denoiser kept some of them as if they were detail. When such a pixel stands alone, it is lowered before denoising. Groups of them, as in a caustic, are left as they are. Pictures with `limpiar: false` do not change, and neither does normal mode. `vuelca` and `guarda_crudo` give the light after this step, so in exact mode a frame saved with `limpiar` on does not open with it off.
 - Smoke has less noise and is faster.
 - Denoiser guides take less time.
 - Textures are Vulkan images, filtered by the hardware.
@@ -51,10 +53,14 @@ Everything since the first upload (`3a0cee8`, 23 December 2026). How much each t
 - With `exacto: true`, rough plastic and glass follow Cycles more closely and small lamps cast exact shadows. `Render.nuevo` now defaults to zero neighbours before denoising in exact mode and one per side in normal mode. Explicit `previos` values still apply.
 - The engine is split into small modules, listed in [AGENTS.md](AGENTS.md).
 - The comparison with Cycles in the README measures both engines against the same reference. The first speed table did not, and is gone.
+- Compiling Retina now needs Blood 0.0.23. The version before, 0.0.19, has no download for Windows. The [README](README.md#run-it) lists every step on Windows, and LLVM and the Vulkan SDK can now be installed in the usual place instead of in `.tools`. Blood's `math` package rounds a few operations differently: in 2 of our 19 test scenes, some pixels change by 1 level out of 255.
 
 ### Fixed
 
+- Rooms of very rough metal filled with bright dots, and denoising removed them together with part of the light. A GLB saved without materials looks like that, because the default in that format is rough white metal. Such a room now takes longer to trace, because light that used to be cut short goes on to the last bounce. Metals with a roughness of 0.55 or less, and materials without metal, do not change.
+- Large or offset triangles could cast shadows on themselves and leave dark bands in glass. On a tilted white floor two kilometres across, direct sunlight now gives the expected brightness of 1.00, up from 0.43.
 - Smoke behind a lamp no longer dims the lamp in mirrors, metal and glass. Only the smoke and mist between the lamp and the surface count now. In our test scene the reflected lamp lost up to 73 % of its light.
+- The sun seen through glass or in a reflection was too dim: the limit for bright bounced light (`tope`) also cut real glints. When `sol_en_cristal` makes the disc wide, that limit is now up to three times higher for the sun. In `cristal`, one of the thirteen noise scenes, error goes from 7.1 to 5.2. A few of its glints now come out too strong.
 - Rough gold, copper and other colored metals were too bright and too pale, up to 20 % seen from the side. The light that bounces several times inside the surface now takes on the color of the metal each time, as in Cycles.
 - Neighbouring frames could leave a faint trace of fur on the background after the fur moved away.
 - When fur passes in front of the background and the light changes at the same moment, a flash from a neighbouring frame no longer stays on that background.
@@ -66,6 +72,7 @@ Everything since the first upload (`3a0cee8`, 23 December 2026). How much each t
 - Changing only `semilla` on an open `Render` returned the picture of the previous seed. Now it traces again.
 - With `detalle: 2`, dark bands grew along the edges of fur that moved fast in front of a plain sky. With extreme acceleration the error is 0.5 % higher.
 - With `estabiliza`, single dots flashed for one frame along moving edges, above all in grass. Those pixels now follow the outline of whatever is in front. Thin moving edges leave a slightly stronger trail, and a frame takes up to 1.8 % longer. `exacto: true` is unchanged.
+- With `estabiliza`, dark gaps next to sunlit slats, such as a window blind, came out grey, because merging neighbours let in light from the slats. In Blender's Classroom the extra light in the gaps goes from 10.0 to 2.7 levels out of 255, and along the slats from 15.2 to 9.7. A frame takes up to 0.5 ms longer at 1920 x 800 on an L4. It does not apply with `detalle: 2`, and `exacto: true` is unchanged.
 - A live session (`herramientas/retina.mjs`) opened from a working copy inside another Retina folder takes turns on the graphics card with everything else there, and finds its tools. It used to look only in its own folder.
 - The same frame could come out slightly different each time when the light cache was nearly full. The cache now grows with the picture and the samples: from 19 MB to 75 MB at 1920 x 1080 with `detalle: 2`, and to 302 MB at 4K.
 - A seed (`semilla`) of 65536 or more stopped the program. Now every 32-bit seed works and gives its own noise. Smaller seeds give the same picture as before, byte for byte.

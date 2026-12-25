@@ -1,7 +1,7 @@
 // Compara las opciones de las luces de Blender con Cycles, una por imagen, sobre un suelo, una pared, una chapa y una tapa que da sombra.
 // Los valores de la tabla son de Cycles 5.2 en la misma escena con 8192 muestras por píxel. Los hace pruebas/luces_cycles.py.
 //   motor.comprueba_luces [carpeta|-] [casos]   con carpeta, guarda además cada imagen en luz lineal; los casos van con comas
-// Hay tres casos más, que Retina compara consigo mismo: `cache` (el límite de rebotes, con la caché de luz), `bruma` y `humo`.
+// Hay cuatro casos más, sin Cycles: `cache` (el límite de rebotes, con la caché de luz), `bruma`, `humo` y `ventana`, que se saben de antemano.
 namespace motor.comprueba_luces
 
 const CASOS: [str; 20] = ["esfera", "disco", "foco", "lineal", "constante", "suavizado", "panel", "sin_sombra", "rebotes0", "rebotes1", "sin_mis", "visible", "frente", "dorso", "reflejo", "incidente", "plastico", "tulipa", "pulido", "dibujo"]
@@ -243,6 +243,67 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.En
     aparta([luz[0] / luz[2], luz[1] / luz[2]], [queda, queda])
 }
 
+/// Lo que refleja una cara de un cristal, con las fórmulas de Fresnel de los libros. `indice` es el de donde entra entre el de donde sale.
+priv fn refleja(grados: f32, indice: f32) -> f32 {
+    let a = grados * 3.14159265 / 180.0
+    let seno = std.f32.sin(a) / indice
+    if seno >= 1.0 { return 1.0 }
+    let entra = std.f32.cos(a)
+    let sale = std.f32.sqrt(1.0 - seno * seno)
+    let s = (entra - indice * sale) / (entra + indice * sale)
+    let p = (indice * entra - sale) / (indice * entra + sale)
+    (s * s + p * p) / 2.0
+}
+
+/// Un cristal de una sola cara (`reflejo_fresnel`) bajo un cielo blanco, visto por delante y por detrás, y el sol que lo cruza hasta el suelo.
+priv fn con_ventana(exacto: bool) -> f32
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error } {
+    let e = motor.Escena.nueva()
+    let pasa = math.Vec3.new(0.2, 0.6, 0.9)
+    let brilla = math.Vec3.new(1.0, 0.5, 0.25)
+    let cristal = motor.Material { base: pasa, fino: true, ior: 1.5, rugosidad: 0.0, reflejo_fresnel: .Some(brilla) }
+    let _ = cuadro(mut e, math.Vec3.ZERO, math.Vec3.X, math.Vec3.Y, cristal)
+    // Casi negro, para que la luz que devuelve al cristal no cuente
+    let suelo = cuadro(mut e, math.Vec3.new(0.0, 0.0, -1.0), math.Vec3.X, math.Vec3.Y, mate(math.Vec3.splat(0.01)))
+    e.objetos[suelo].visible = false
+    let blanco = math.Vec3.ONE
+    e.cielo = motor.Cielo { cenit: blanco, horizonte: blanco, suelo: blanco, luz_sol: math.Vec3.ZERO, radio_sol: 0.0 }
+    let r = abre(e, exacto, 0)?
+    defer r.cierra()
+    let luz: Vec<f32> = []
+    let espera: Vec<f32> = []
+    // Por detrás y a 60° todo se refleja
+    for (grados, lado) in [(0.0f32, 1.0f32), (60.0, 1.0), (30.0, -1.0), (60.0, -1.0)] {
+        let a = grados * 3.14159265 / 180.0
+        e.camara = motor.Camara { ojo: math.Vec3.new(4.0 * std.f32.sin(a), 0.0, 4.0 * lado * std.f32.cos(a)), mira: math.Vec3.ZERO, fov: 3.0 }
+        let _ = r.fotograma(mut e, 0, { _, mut _x => () })?
+        let v = r.luz_en(76, 46, 8)?
+        let f = refleja(grados, if lado > 0.0 { 1.5 } else { 1.0 / 1.5 })
+        // El reflejo de un metal liso se aclara de lado
+        let claro = std.f32.pow(1.0 - std.f32.cos(a), 5.0)
+        for (vale, t, b) in [(v.x, pasa.x, brilla.x), (v.y, pasa.y, brilla.y), (v.z, pasa.z, brilla.z)] {
+            luz.push(vale)
+            espera.push((1.0 - f) * t + f * (b + (1.0 - b) * claro))
+        }
+    }
+    let peor = aparta(luz, espera)
+    // El sol, a 30° del cristal. Como en Blender, cuánto pasa se mira desde el suelo hacia la luz, así que cuenta la cara de atrás.
+    // La cámara está debajo del cristal.
+    e.objetos[suelo].visible = true
+    e.cielo = motor.Cielo { cenit: math.Vec3.ZERO, horizonte: math.Vec3.ZERO, suelo: math.Vec3.ZERO, radio_sol: 0.0
+        sol: math.Vec3.new(0.5, 0.0, 0.8660254), luz_sol: math.Vec3.splat(300.0) }
+    e.camara = motor.Camara { ojo: math.Vec3.new(-0.9, 0.0, -0.5), mira: math.Vec3.new(-0.9, 0.0001, -1.0), fov: 3.0 }
+    let soles: Vec<math.Vec3> = []
+    for k in 0..2 {
+        e.objetos[0].visible = k == 0
+        let _ = r.fotograma(mut e, 0, { _, mut _x => () })?
+        soles.push(r.luz_en(76, 46, 8)?)
+    }
+    let f = refleja(30.0, 1.0 / 1.5)
+    let sombra = aparta([soles[0].x / soles[1].x, soles[0].y / soles[1].y, soles[0].z / soles[1].z], [(1.0 - f) * pasa.x, (1.0 - f) * pasa.y, (1.0 - f) * pasa.z])
+    if peor != peor || peor > sombra { peor } else { sombra }
+}
+
 /// El humo apaga una lámpara solo si está antes que ella. Se ve en un suelo de espejo y el humo es negro, así que queda
 /// exp(-densidad · recorrido). En el último caso el rayo cruza antes humo blanco, donde la luz da un solo bote: el tramo de después
 /// tampoco puede contar lo que hay detrás de la lámpara. `blender`: con los programas de sus luces o con los de siempre.
@@ -296,6 +357,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std
     hay.push("cache")
     hay.push("bruma")
     hay.push("humo")
+    hay.push("ventana")
     let pedidos = if args.len() > 1 { args[1].split(",") } else { hay.clone() }
     for c in pedidos {
         if !hay.contains(c) {
@@ -330,6 +392,10 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std
                         let donde: [str; 4] = ["delante", "dentro", "detrás", "detrás, tras el último bote"]
                         for i in 0..4 { mal += di("humo ${donde[i]}$programas", peor[i], "de lo que deja pasar hasta la lámpara")? }
                     }
+                }
+                if pedidos.contains("ventana") {
+                    mal += di("ventana", con_ventana(true)?, "de las fórmulas de Fresnel, con `exacto`")?
+                    mal += di("ventana", con_ventana(false)?, "de las fórmulas de Fresnel, en modo normal")?
                 }
                 mal
             } catch {

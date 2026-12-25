@@ -32,6 +32,7 @@ const uint M_ALFA = 16u;
 #ifdef LUCES_BLENDER
 const uint M_UNA_CARA = 128u, M_DORSO = 256u;
 const uint M_REFLEJO = 512u, M_INCIDENTE = 1024u;
+const uint M_UNA_INTERFAZ = 2048u; // Fresnel entre Transparent y Glossy. sss_radio es el color del reflejo.
 #endif
 const uint M_HOJA_INDEPENDIENTE = 64u; // Translucent BSDF conserva su color aunque la cara iluminada sea negra.
 const uint M_HOJA = 32u;     // lámina fina: `sss` es la parte de la luz difusa que la atraviesa y `sss_radio`, su color
@@ -71,6 +72,7 @@ layout(buffer_reference, scalar) readonly buffer CamMovB { CamMov d; };
 layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Alfas { vec2 d[]; };
 layout(buffer_reference, scalar) buffer Vec3s { vec3 d[]; };
 layout(buffer_reference, scalar) buffer Pixeles { uint d[]; };
+layout(buffer_reference, scalar) buffer Decimales { float d[]; };
 
 layout(buffer_reference, scalar) readonly buffer Toma {
   uint64_t acel, insts, mats, luces, color, albedo, normal, panorama;

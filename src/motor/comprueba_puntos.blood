@@ -1,0 +1,114 @@
+// Una bola de cristal sobre un suelo mate, con una lámpara pequeña. Algún camino encuentra la lámpara a través del cristal y deja un
+// punto. Comprueba que los puntos solos se rebajan antes de limpiar sin tocar nada más (puntos.glsl):
+// - A la luz sin limpiar solo le puede bajar algún píxel. Ninguno sube, y son muy pocos.
+// - Al rehacer solo un trozo, lo de fuera se queda como estaba.
+// - Trazar por losas o en varias pasadas (losas.blood) da la misma imagen.
+// - El modo normal no los rebaja: la luz sin limpiar sale igual con y sin limpiador.
+// Con el argumento `ser` prueba solo la reordenación de rayos, que no se elige sola en todas las gráficas que la admiten.
+namespace motor.comprueba_puntos
+
+const ANCHO: u32 = 512
+const ALTO: u32 = 288
+/// Parte de los píxeles que se puede tocar como mucho
+const POCOS: f64 = 0.002
+
+priv fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+priv fn bola_de_cristal() -> motor.Escena {
+    let e = motor.Escena.nueva()
+    e.cielo = motor.Cielo { cenit: v3(0.05, 0.06, 0.08), horizonte: v3(0.05, 0.06, 0.08), suelo: v3(0.05, 0.05, 0.05) }
+    e.camara = motor.Camara { ojo: v3(0.0, 2.4, 5.8), mira: v3(0.0, 0.9, 0.0), fov: 24.0 }
+    let mate = e.material(motor.Material { base: v3(0.4, 0.4, 0.4), rugosidad: 0.6 })
+    let vidrio = e.material(motor.Material { base: v3(0.95, 0.97, 1.0), rugosidad: 0.08, cristal: 1.0 })
+    let lampara = e.material(motor.Material { emision: v3(900.0, 850.0, 750.0) })
+    let suelo = e.malla(motor.formas.suelo(40.0, 40.0))
+    let bola = e.malla(motor.formas.esfera(96, 48))
+    let _ = e.objeto(suelo, mate, math.Transform.IDENTITY)
+    let _ = e.objeto(bola, vidrio, math.Transform.from_translation(v3(0.0, 1.0, 0.0)))
+    let _ = e.objeto(bola, lampara, math.Transform.from_translation(v3(-3.0, 5.0, 3.0)).mul(math.Transform.from_scale(v3(0.08, 0.08, 0.08))))
+    e
+}
+
+priv fn numero(d: Vec<u8>, i: u64) -> f32 { std.f32.from_bits(std.bytes.load_u32_le(d, 4 * i)) }
+
+/// Lo que lee el limpiador tras trazar el fotograma 0 con estos ajustes, y en cuántos envíos se ha trazado.
+priv fn traza(a: motor.Ajustes, mut e: motor.Escena) -> (Vec<u8>, u32)
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error } {
+    let r = motor.Render.nuevo(a, e, motor.Shaders.lee("shaders")?)?
+    defer r.cierra()
+    let _ = r.fotograma(mut e, 0, { _, mut _x => () })?
+    (r.vuelca()?, r.cuenta.envios)
+}
+
+/// Partir el trabajo no puede cambiar qué puntos se rebajan ni cuánto.
+priv fn partido(a: motor.Ajustes, mut e: motor.Escena, nombre: str, entera: Vec<u8>) -> u8
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error } {
+    let (losas, n) = traza(motor.Ajustes { losa: 64, ..a }, mut e)?
+    // 32 muestras de una vez van en dos pasadas de 16, que son los mismos números al azar que dos instantes de 16
+    let (pasadas, _) = traza(motor.Ajustes { trozos: 1, muestras: 32, ..a }, mut e)?
+    let (instantes, _) = traza(motor.Ajustes { trozos: 2, muestras: 16, ..a }, mut e)?
+    let bien_losas = losas == entera && n > a.trozos
+    let bien_pasadas = pasadas == instantes
+    std.sys.Stdio.write_out("${if bien_losas { "bien" } else { "MAL" }} $nombre: la misma imagen en $n envíos, por losas\n")?
+    std.sys.Stdio.write_out("${if bien_pasadas { "bien" } else { "MAL" }} $nombre: la misma imagen en dos pasadas que en dos instantes\n")?
+    (if bien_losas { 0u8 } else { 1u8 }) + (if bien_pasadas { 0u8 } else { 1u8 })
+}
+
+priv fn prueba(camino: motor.gpu.Camino, nombre: str, exacto: bool) -> u8
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error } {
+    let e = bola_de_cristal()
+    let a = motor.Ajustes { camino, ancho: ANCHO, alto: ALTO, trozos: 4, muestras: 4, obturador: 0.0, exacto, estabiliza: 0, previos: 0, validar: true, semilla: 1 }
+    let (cruda, _) = traza(motor.Ajustes { limpiar: false, ..a }, mut e)?
+    let r = motor.Render.nuevo(a, e, motor.Shaders.lee("shaders")?)?
+    defer r.cierra()
+    r.guarda_crudos(1)?
+    let _ = r.fotograma(mut e, 0, { _, mut _x => () })?
+    let limpia = r.vuelca()?
+    let px = ANCHO.to_u64() * ALTO.to_u64()
+    let bajan: u64 = 0
+    let suben: u64 = 0
+    for i in 0..px {
+        let baja = false
+        for c in 0u64..3 {
+            let (x, y) = (numero(cruda, 3 * i + c), numero(limpia, 3 * i + c))
+            if y > x { suben += 1 }
+            if y < x { baja = true }
+        }
+        if baja { bajan += 1 }
+    }
+    let pocos = if exacto { bajan > 0 && bajan.to_f64() < POCOS * px.to_f64() } else { bajan == 0 }
+    let bien = pocos && suben == 0
+    std.sys.Stdio.write_out("${if bien { "bien" } else { "MAL" }} $nombre: antes de limpiar bajan $bajan píxeles de $px y suben $suben\n")?
+    if !exacto { return if bien { 0u8 } else { 1u8 } }
+    let (x0, y0, x1, y1) = (160u32, 96u32, 352u32, 224u32)
+    r.solo_trozo(x0, y0, x1, y1)
+    let _ = r.fotograma(mut e, 0, { _, mut _x => () })?
+    let trozo = r.vuelca()?
+    let fuera: u64 = 0
+    for i in 0..px {
+        let x = (i % ANCHO.to_u64()).to_u32()
+        let y = (i / ANCHO.to_u64()).to_u32()
+        if x >= x0 && x < x1 && y >= y0 && y < y1 { continue }
+        for c in 0u64..3 { if numero(limpia, 3 * i + c) != numero(trozo, 3 * i + c) { fuera += 1 } }
+    }
+    let quieto = fuera == 0 && r.cuenta.trozos == 1
+    std.sys.Stdio.write_out("${if quieto { "bien" } else { "MAL" }} $nombre: al rehacer un trozo cambian $fuera números fuera de él\n")?
+    (if bien { 0u8 } else { 1u8 }) + (if quieto { 0u8 } else { 1u8 }) + partido(a, mut e, nombre, limpia)?
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError } {
+    provide { std.Unsafe, std.tasks.PoolTasks } {
+        provide { motor.nativo.Win, motor.nativo.Llama } {
+            try {
+                if std.os.args().len() > 0 { return prueba(.Ser, "ser", true)? }
+                prueba(.Automatico, "automatico", true)? + prueba(.Calculo, "calculo", true)? + prueba(.Automatico, "modo normal", false)?
+            } catch {
+                motor.gpu.Error { donde, codigo } => {
+                    std.sys.Stdio.eprintln("$donde ($codigo)")
+                    99
+                }
+                _ => ?
+            }
+        }
+    }
+}

@@ -13,8 +13,8 @@ cd "$(dirname "$0")/.."
 
 # Blood changes from one version to the next, so both versions are fixed. To move to another one, change the
 # number and the checksum published next to the download.
-BLOOD=0.0.19
-BLOOD_SHA=1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8
+BLOOD=0.0.23
+BLOOD_SHA=22bc7b4896607dfc0d69dab91db54416b94367b81646e77d12054f682866ec9a
 SDK=1.4.370.0
 SDK_SHA=bb620dd5874ca198e07aebaff9a5824af6dc15074927dc93c43dc525bf42fdc4
 

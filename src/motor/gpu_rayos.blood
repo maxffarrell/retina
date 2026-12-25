@@ -21,13 +21,13 @@ priv struct FuncionesRayos {
 }
 
 /// Lo mismo que `tuberia_con_curvas`, para un shader compilado como generador de rayos.
-pub fn Gpu.tuberia_rayos(mut g: Gpu, spirv: [u8], opciones: u32, barridas: bool, propia: u32 = 0) -> Tuberia
+pub fn Gpu.tuberia_rayos(mut g: Gpu, spirv: [u8], opciones: u32, barridas: bool, propia: u32 = 0, opciones_2: u32 = 0) -> Tuberia
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { Error } {
     let modulo = modulo_de(mut g, spirv)?
     defer suelta_modulo(g, modulo)
     let sal = g.z.ceros(8)
     let entrada = g.z.texto("main")
-    let especializacion = constantes_programa(mut g.z, opciones, propia)
+    let especializacion = constantes_programa(mut g.z, opciones, propia, opciones_2)
     let etapa = g.z.st(motor.vk.ST_PIPELINE_SHADER_STAGE_CREATE_INFO, 0)
     g.z.u32(0)
     g.z.u32(ETAPA_RAYGEN)

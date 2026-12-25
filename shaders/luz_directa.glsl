@@ -20,6 +20,12 @@ vec3 paso(vec3 o, vec3 d, float t) {
       }
       n = normalize(n * mat3(rayQueryGetIntersectionWorldToObjectEXT(q, false)));
       float F = fresnel(abs(dot(n, d)), m.ior); vec3 color = (1. - 2. * F / (1. + F)) * m.base;
+#ifdef LUCES_BLENDER
+      if ((m.marcas & M_UNA_INTERFAZ) != 0u) {
+        float c = dot(n, d);
+        color = (1. - fresnel(abs(c), c > 0. ? 1. / m.ior : m.ior)) * m.base;
+      }
+#endif
       v *= CON_ALFA ? mix(vec3(1.), color, a) : color; continue;
     }
     if (a < 1.) { v *= 1. - a; continue; }
@@ -45,7 +51,9 @@ bool llega(int modo, vec3 ng, vec3 n, vec3 d, Capas c) {
 // El pelo y el humo no tienen una cara de salida. El vidrio y las láminas
 // sí, de modo que el origen de la sombra depende de hacia dónde sale el rayo.
 vec3 inicio_sombra(int modo, vec3 p, vec3 ng, vec3 d) {
-  return modo == 2 || modo == 3 ? p : aparta(p, dot(ng, d) > 0. ? ng : -ng);
+  if (modo == 2 || modo == 3) return p;
+  vec3 n = dot(ng, d) > 0. ? ng : -ng;
+  return modo == 1 ? aparta(p, n) : salida_cara(p, n);
 }
 
 // El origen de la sombra ya se apartó de la superficie. La dirección y

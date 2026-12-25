@@ -28,7 +28,9 @@ priv const APOYO: u32 = 2
 /// La firma de la escena junto con la semilla: con otra semilla sale otro ruido y lo guardado no vale.
 /// De abajo arriba: 33 bits de `firma_de`, los 16 bajos de la semilla, uno para `semilla_fija` y 14 de los altos. Los dos que
 /// no caben van sobre el principio de la firma. Con la misma escena, dos semillas nunca dan la misma.
-priv fn con_semilla(firma: u64, a: Ajustes) -> u64 {
+/// Si se rebajan los puntos sueltos cambia el tercer bit, que ninguna semilla toca: lo guardado así no vale para lo que no se limpia.
+priv fn con_semilla(escena: u64, a: Ajustes) -> u64 {
+    let firma = if limpia_puntos(a) { escena ^ 4 } else { escena }
     if a.semilla_fija { return firma ^ (1u64 << 49) }
     let s = a.semilla.to_u64()
     firma ^ ((s & 65535) << 33) ^ ((s >> 16) << 50) ^ (s >> 30)

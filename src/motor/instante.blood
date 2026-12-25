@@ -10,10 +10,13 @@ needs { std.Unsafe } fails { motor.gpu.Error } {
     z.f32(m.rugosidad)
     z.vec3(m.emision)
     z.f32(m.metal)
-    z.vec3(if m.hoja > 0.0 { m.hoja_color } else { m.alcance })
+    // El vidrio fino no usa la difusión de la piel ni el color del dorso de las hojas.
+    let radio = if m.hoja > 0.0 { m.hoja_color } else { m.alcance }
+    z.vec3(if m.fino { m.reflejo_fresnel ?? radio } else { radio })
     z.f32(if m.hoja > 0.0 { m.hoja } else { m.translucido })
     z.vec3(m.base2)
-    z.f32(m.cristal)
+    // Una ventana de Transparent y Glossy no es además cristal macizo: su reflejo saldría por esa rama
+    z.f32(if m.fino && m.reflejo_fresnel is .Some(_) { 0.0 } else { m.cristal })
     z.f32(m.ior)
     z.f32(m.barniz)
     z.f32(m.barniz_rugosidad)
@@ -30,6 +33,7 @@ needs { std.Unsafe } fails { motor.gpu.Error } {
     if m.cara_emisora == .Dorso { marcas = marcas | 256 }
     if m.direccion_emision == .Reflejo { marcas = marcas | 512 }
     if m.direccion_emision == .Incidente { marcas = marcas | 1024 }
+    if m.fino && m.reflejo_fresnel is .Some(_) { marcas = marcas | 2048 }
     z.u32(marcas)
     z.f32(m.a_la_vista)
     z.vec3(m.tela)
@@ -336,9 +340,10 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
             fail motor.gpu.Error { donde: "asigna los patrones Suelo, Iris y Mosca antes de Render.nuevo", codigo: 0 }
         }
         // El trazador se compila solo con lo que la escena usa: lo que falte no fallaría, se vería mal.
-        if (r.r.opciones | funciones_de(m)) != r.r.opciones {
+        if funciones_de(m, r.r.opciones) != r.r.opciones {
             fail motor.gpu.Error { donde: "asigna patrón, relieve, llama, material fino, tela, barniz, translucido, farol y mapa de emisión antes de Render.nuevo, o llama a Render.adapta", codigo: 0 }
         }
+        if metal_rugoso(m) { amplia_metal(mut r)? }
         escribe_material(mut zm, m, r.spv.luces_blender)?
     }
     if r.imagenes.len() > 0 {

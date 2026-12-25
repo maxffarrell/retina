@@ -43,6 +43,7 @@ pub struct Ajustes {
     pub causticas: u32 = 0
     /// Tope de brillo de la luz rebotada: corta los puntos sueltos muy brillantes. Bajarlo quita ruido, pero también luz de verdad:
     /// con 12, los reflejos de un metal o el sol que pasa por un cristal salían apagados (hasta un 60 % más de error).
+    /// El sol tras un vidrio o en un reflejo llega hasta tres veces más arriba si `Cielo.sol_en_cristal` agranda bastante el disco.
     pub tope: f32 = 100.0
     /// Mismo relieve en cada impacto y sin recortar caminos ni luces indirectas para ahorrar trabajo.
     pub exacto: bool = false
@@ -50,6 +51,8 @@ pub struct Ajustes {
     pub ancho_filtro: f32 = 1.5
     /// Parte del fotograma con el obturador abierto.
     pub obturador: f32 = 0.5
+    /// Pasa el limpiador. En `exacto` se rebajan antes los puntos sueltos (puntos.glsl), y eso ya va en lo que dan `vuelca` y
+    /// `guarda_crudo`. Para la luz tal como se trazó, apágalo: lo guardado de una forma no se abre de la otra.
     pub limpiar: bool = true
     /// Veces más grande que la salida, por lado, se traza y se limpia antes de reducir. Con 2, el pelo y la hierba más finos
     /// que un píxel llegan al limpiador ya separados y salen nítidos. Con 2 y la cuarta parte de `muestras` cuesta lo mismo.

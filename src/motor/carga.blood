@@ -46,7 +46,7 @@ priv struct ImagenGpu {
 
 /// Dónde empieza cada parte dentro del búfer de escena.
 @derive(Copy)
-priv struct Reparto { vk: u64, insts: u64, mats: u64, luces: u64, huesos: u64, formas: u64, humos: u64, cam_mov: u64 = 0, total: u64, opciones: u32, lamparas: u32 = 0 }
+priv struct Reparto { vk: u64, insts: u64, mats: u64, luces: u64, huesos: u64, formas: u64, humos: u64, cam_mov: u64 = 0, total: u64, opciones: u64, lamparas: u32 = 0 }
 
 const MAX_LUCES: u64 = 65_536
 
@@ -287,7 +287,6 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.En
     let g = motor.gpu.Gpu.abre_con_camino(a.validar, pelo && a.hebras != .Tubos, a.camino)?
     errdefer motor.gpu.Gpu.cierra(move g)
     g.comprueba_tamano(a.ancho, a.alto)?
-    let cache_tub = abre_cache_disco(mut g, spv, a.cache_tuberias)
     let programas = programas_para(spv, g.camino, a.archivar)?
     if (opciones & IMAGENES) != 0 && a.filtro_imagenes != .Directo && !admite_capas(programas.trazador.view_of()) {
         fail motor.gpu.Error { donde: "trazador incompatible con el filtro de imágenes. Recompila con ./shaders.ps1", codigo: 0 }
@@ -307,6 +306,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.En
     if con_guia { opciones = opciones | GUIA }
     let con_cache = a.cache > 0 && !a.exacto && !a.archivar && a.trozos >= 2 && spv.cache.len() > 0
     if con_cache { opciones = opciones | CACHE }
+    if limpia_puntos(a) { opciones = opciones | PUNTOS }
     let mide_ruleta = a.ruleta && a.trozos >= 4 && spv.ruleta.len() > 0
     if mide_ruleta { opciones = opciones | RULETA }
     let con_fotones = usa_fotones(e, a)
@@ -316,6 +316,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.En
         programas.fotones = spv.fotones.clone()
         opciones = opciones | FOTONES
     } else { a.causticas = 0 }
+    let cache_tub = abre_cache_disco(mut g, spv, a.cache_tuberias, opciones_2(opciones))
     let lamparas = if programas.luces_blender { funciones_lamparas(e.lamparas) } else { 0u32 }
     let trazador = trazador_de(mut g, programas, opciones, lamparas)?
     let piel = g.tuberia(spv.piel)?
@@ -466,7 +467,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.En
     let casillas = casillas_cache(a)
     let sitios = g.bufer(if con_cache { TAM_CASILLA << casillas } else { 16 }, .Grafica)?
     let causticas: Option<Causticas> = if con_fotones {
-        let t = g.tuberia_con_curvas(spv.fotones, opciones, g.barridas)?
+        let t = g.tuberia_con_curvas(spv.fotones, opciones_1(opciones), g.barridas, 0, opciones_2(opciones))?
         let b = g.bufer(CABEZAS_FOTONES + a.causticas.to_u64() * 32, .Grafica)?
         .Some(Causticas { programa: t, mapa: b })
     } else { .None }

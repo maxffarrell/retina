@@ -179,6 +179,12 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
     let entero = Caja { x0: 0, y0: 0, x1: r.a.ancho, y1: r.a.alto }
     let z = match que { .Todo => entero, .Nada => Caja { x0: 0, y0: 0, x1: 0, y1: 0 }, .Trozo(c) => c, .Nuevo(c) => if trozo < APOYO { entero } else { c } }
     let bytes = r.a.ancho.to_u64() * r.a.alto.to_u64() * 36
+    let puntos = z.x1 > z.x0 && limpia_puntos(r.a)
+    if puntos && trozo == 0 && z != entero {
+        // Fuera del trozo no se traza: ahí no hay puntos que rebajar, y lo que dejó el limpiador no debe confundirse con ellos
+        r.g.rellena(r.planos, bytes, bytes / 3, 0)
+        r.g.barrera()
+    }
     if crudo is .Some(c) {
         if trozo == 0 && z != entero {
             r.g.copia(r.crudos[c].planos, r.planos, bytes)
@@ -283,6 +289,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
             aprende(mut r, trozo * partes + p, partes, turnos)
         }
     } else { aprende(mut r, trozo, 1, turnos) }
+    if puntos && trozo + 1 == r.a.trozos * turnos { quita_puntos(mut r) }
     if crudo is .Some(c) {
         if trozo + 1 == r.a.trozos && z.x1 > z.x0 {
             r.g.barrera()
@@ -310,4 +317,22 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
     if hueco is .Some(h) { apunta_movimiento(mut r, e, h, trozo % turnos == fases) }
     r.g.lanza()?
     m.enviados += 1
+}
+
+/// Solo en modo exacto: en el normal ya se recorta la luz rebotada, y esto no quitaba más puntos y sumaba error en dos escenas de once.
+/// Con reparto de muestras por zonas o con `ruleta` no se puede: ese sitio lo ocupa lo que varía cada píxel.
+priv fn limpia_puntos(a: Ajustes) -> bool { a.exacto && a.limpiar && a.reparto <= 1 && !a.ruleta }
+
+/// Rebaja los puntos sueltos en lo que va a leer el limpiador (puntos.glsl, modos 4 y 5 de revelado.comp).
+priv fn quita_puntos(mut r: Render) needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } {
+    for modo in 4u32..6 {
+        let d: Vec<u32> = Vec.with_capacity(25)
+        par(mut d, r.planos.dir); par(mut d, r.planos.dir); par(mut d, r.planos.dir + r.a.ancho.to_u64() * r.a.alto.to_u64() * 36)
+        for x in [r.a.ancho, r.a.alto, r.a.ancho, r.a.alto, modo] { d.push(x) }
+        d.push(std.f32.to_bits(1.0 / (r.a.trozos * pasadas(r.a)).to_f32()))   // `fuerza`: lo que pesa cada pasada en la imagen
+        for _ in 0..11 { d.push(0) }
+        r.g.barrera()
+        r.g.despacha(r.revelador, d, (r.a.ancho + 7) / 8, (r.a.alto + 7) / 8)
+    }
+    r.g.barrera()
 }

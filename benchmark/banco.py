@@ -23,7 +23,13 @@ while not os.path.isdir(os.path.join(RAIZ, '.tools', 'blood')):
     RAIZ, antes = os.path.dirname(RAIZ), RAIZ
     if RAIZ == antes:
         sys.exit('No encuentro la carpeta de Retina (.tools/blood)')
-DEV = os.path.join(RAIZ, 'salida', 'dev')
+# La gráfica es una sola: el turno, y las ramas, son los del Retina de más afuera
+FUERA = d = RAIZ
+while d != os.path.dirname(d):
+    d = os.path.dirname(d)
+    if os.path.isdir(os.path.join(d, '.tools', 'blood')):
+        FUERA = d
+DEV = os.path.join(FUERA, 'salida', 'dev')
 FOTOS = os.path.join(DEV, 'banco')
 WIN = os.name == 'nt'
 if WIN:
@@ -40,17 +46,17 @@ class Turno:
         self.h = None
         if not WIN:
             return self
-        f = os.path.join(RAIZ, 'salida', 'gpu.turno')
+        f = os.path.join(FUERA, 'salida', 'gpu.turno')
         k = ctypes.WinDLL('kernel32', use_last_error=True)
         k.CreateFileW.restype = ctypes.c_void_p
         t = time.time()
         # Por orden de llegada: cada uno deja su papeleta, que Windows borra sola si el programa muere
-        cola = os.path.join(RAIZ, 'salida', 'gpu.cola')
+        cola = os.path.join(FUERA, 'salida', 'gpu.cola')
         os.makedirs(cola, exist_ok=True)
         yo = f'{time.time_ns() // 1000000:015d}_{os.getpid()}'
         papeleta = os.open(os.path.join(cola, yo), os.O_CREAT | os.O_RDWR | os.O_TEMPORARY)
         while True:
-            if os.path.exists(os.path.join(RAIZ, 'salida', 'pc_ocupado.txt')):
+            if os.path.exists(os.path.join(FUERA, 'salida', 'pc_ocupado.txt')):
                 sys.exit('Alguien está usando la gráfica (salida/pc_ocupado.txt): hazlo en Colab')
             h = k.CreateFileW(f, 0xC0000000, 0, None, 4, 0x80, None) if min(os.listdir(cola), default=yo) >= yo else None
             if h not in (None, ctypes.c_void_p(-1).value):

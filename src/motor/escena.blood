@@ -175,6 +175,8 @@ pub struct Material {
     pub escala: f32 = 1.0
     /// Cristal de pared fina: refleja y tiñe, pero no desvía.
     pub fino: bool = false
+    /// Una sola interfaz Fresnel entre Transparent y Glossy. El RGB tiñe el reflejo.
+    pub reflejo_fresnel: Option<math.Vec3> = .None
     /// Brilla y deja pasar los rayos.
     pub llama: bool = false
     /// Brilla pero no se busca como fuente de luz (luces lejanas del fondo).
@@ -261,6 +263,7 @@ pub struct Cielo {
     pub radio_sol: f32 = 0.5
     /// Cuánto se agranda el disco, con la misma luz en total, al verlo a través de un cristal o en un espejo.
     /// Con 1 es exacto; con 3 los destellos del vidrio dejan de parpadear de un fotograma a otro.
+    /// Si el disco queda bastante ancho, `Ajustes.tope` le deja hasta tres veces más luz.
     pub sol_en_cristal: f32 = 1.0
 }
 

@@ -39,11 +39,20 @@ test "las tarjetas con una cara o con cielo necesitan la variante incluso sin l√
     assert e.luces_blender()
 }
 
-test "el material de una tarjeta conserva cara y coordenadas en la palabra 22" {
+test "el vidrio fino de una interfaz requiere la variante aun sin l√°mparas" {
+    let e = Escena.nueva()
+    let k = e.material(Material { fino: true })
+    assert !e.luces_blender()
+    e.materiales[k.to_u64()].reflejo_fresnel = .Some(math.Vec3.Y)
+    assert e.luces_blender()
+}
+
+test "el material conserva cara, coordenadas y reflejo en la palabra 22" {
     let materiales = [Material {}, Material { cara_emisora: .Frente }, Material { cara_emisora: .Dorso }
         Material { direccion_emision: .Reflejo }, Material { direccion_emision: .Incidente }
-        Material { cara_emisora: .Dorso, direccion_emision: .Reflejo }]
-    let marcas = [0u32, 16+128, 16+128+256, 512, 1024, 16+128+256+512]
+        Material { cara_emisora: .Dorso, direccion_emision: .Reflejo }
+        Material { fino: true, cristal: 1.0, reflejo_fresnel: .Some(math.Vec3.Y) }]
+    let marcas = [0u32, 16+128, 16+128+256, 512, 1024, 16+128+256+512, 1+2048]
     provide { std.Unsafe } {
         provide { motor.nativo.Win } {
             let z = motor.nativo.Zona.nueva(112)
@@ -59,6 +68,12 @@ test "el material de una tarjeta conserva cara y coordenadas en la palabra 22" {
                     escribe_material(mut z, materiales[i], true)?
                 }
                 assert z.uso == 112 && motor.nativo.lee_u32(z.base + 88) == marcas[i]
+                if materiales[i].fino {
+                    assert motor.nativo.lee_f32(z.base + 32) == 0.0
+                    assert motor.nativo.lee_f32(z.base + 36) == 1.0
+                    assert motor.nativo.lee_f32(z.base + 40) == 0.0
+                    assert motor.nativo.lee_f32(z.base + 60) == 0.0   // no es macizo
+                }
             }
         }
     }

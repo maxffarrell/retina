@@ -29,7 +29,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
 }
 
 /// Los planos tal como están en la gráfica, uno detrás de otro y en decimales de 32 bits: luz, color, normales y, si se limpia,
-/// el resultado. Para estudiar el limpiador fuera del motor.
+/// el resultado. Para estudiar el limpiador fuera del motor. Con `exacto` y `limpiar`, la luz lleva ya rebajados los puntos sueltos.
 pub fn Render.vuelca(mut r: Render) -> Vec<u8>
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
     let planos: u64 = if r.limpiador is .Some(_) { 4 } else { 3 }

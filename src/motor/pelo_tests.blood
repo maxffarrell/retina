@@ -75,6 +75,22 @@ test "el barniz solo se compila si alguien lo lleva" {
     assert (BARNIZ & ADAPTABLES) != 0
 }
 
+test "el metal rugoso solo se compila si alguien lo lleva" {
+    let e = Escena.nueva()
+    let metal = e.material(Material { metal: 1.0, rugosidad: 0.55 })
+    let _ = e.material(Material { rugosidad: 1.0 })
+    assert (funciones(e) & METAL_RUGOSO) == 0
+    // Este patrón sube la rugosidad del material
+    e.materiales[metal.to_u64()].patron = .Manchas
+    assert (funciones(e) & METAL_RUGOSO) != 0
+    e.materiales[metal.to_u64()].patron = .Liso
+    e.materiales[metal.to_u64()].rugosidad = 0.56
+    assert funciones(e) == METAL_RUGOSO
+    // Un metal puede volverse rugoso con la escena abierta: no es de lo que hay que pedir antes de Render.nuevo
+    assert funciones_de(e.materiales[metal.to_u64()]) == 0
+    assert opciones_adaptadas(ALFA, funciones(e)) == (ALFA | METAL_RUGOSO)
+}
+
 test "la luz por dentro solo se compila si alguien la lleva" {
     assert (funciones_de(Material { hoja: 0.5 }) & DENTRO) == 0
     assert (funciones_de(Material { translucido: 0.2 }) & DENTRO) != 0

@@ -1,6 +1,35 @@
 namespace motor.gpu
 
-test "las dos especializaciones de Vulkan viajan en palabras distintas" {
+test "la segunda palabra de opciones usa la constante 2 aunque la 1 conserve su valor por defecto" {
+    provide { std.Unsafe } {
+        provide { motor.nativo.Win } {
+            let z = motor.nativo.Zona.nueva(128)
+            defer z.cierra()
+            for propia in [0u32, 72] {
+                for primera in [0u32, 0x8000_0001] {
+                    z.uso = 0
+                    let info = constantes_programa(mut z, primera, propia, 0x8000_0003)
+                    let n = if propia == 0 { 2u64 } else { 3u64 }
+                    assert motor.nativo.lee_u32(info).to_u64() == n
+                    let campos = motor.nativo.lee_u64(info + 8)
+                    assert motor.nativo.lee_u64(info + 16) == 4 * n
+                    let datos = motor.nativo.lee_u64(info + 24)
+                    for i in 0..n {
+                        let p = campos + i * 16
+                        let id = if i == n - 1 { 2u64 } else { i }
+                        assert motor.nativo.lee_u32(p).to_u64() == id
+                        assert motor.nativo.lee_u32(p + 4).to_u64() == 4 * i
+                        assert motor.nativo.lee_u64(p + 8) == 4
+                        let espera = if id == 2 { 0x8000_0003u32 } else if id == 1 { propia } else { primera }
+                        assert motor.nativo.lee_u32(datos + 4 * i) == espera
+                    }
+                }
+            }
+        }
+    }
+}
+
+test "las dos especializaciones originales de Vulkan viajan en palabras distintas" {
     provide { std.Unsafe } {
         provide { motor.nativo.Win } {
             let z = motor.nativo.Zona.nueva(128)
