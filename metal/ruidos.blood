@@ -1,0 +1,11 @@
+pub fn instantanea(nombre: str, a: motor.Ajustes, n: u32, paso: Option<u32>) -> Vec<u8>
+needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error } {
+    for escena in ESCENAS {
+        if nombre == escena && n <= 6 {
+            let e = motor.Escena.nueva()
+            let p = monta(nombre, mut e)
+            return motor.exporta_metal(mut e, a, n, { s, mut x => pose(nombre, p, s, mut x) }, paso)?
+        }
+    }
+    fail motor.gpu.Error { donde: "escena desconocida o fotograma fuera de 0..6", codigo: 0 }
+}

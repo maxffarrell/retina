@@ -1,0 +1,295 @@
+// Instantánea RTM1. No abre Vulkan. Solo se compila en la copia temporal de exporta.py.
+namespace motor
+
+priv fn alinea_metal(mut b: Vec<u8>) -> u64 {
+    while b.len() % 64 != 0 { b.push(0) }
+    b.len()
+}
+
+priv fn enteros_metal(mut b: Vec<u8>, v: [u32]) -> u64 {
+    if v.len() == 0 { return 0 }
+    let inicio = alinea_metal(mut b)
+    for x in v { b.push_u32_le(x) }
+    inicio
+}
+
+priv fn reales_metal(mut b: Vec<u8>, v: [f32]) -> u64 {
+    if v.len() == 0 { return 0 }
+    let inicio = alinea_metal(mut b)
+    for x in v { b.push_u32_le(std.f32.to_bits(x)) }
+    inicio
+}
+
+// El mismo filtro directo de imagenes.blood. Las posiciones de los niveles
+// son relativas a la cabecera de cada imagen, no al principio del archivo.
+priv fn imagenes_metal(mut b: Vec<u8>, e: Escena) -> Vec<ImagenGpu>
+needs { std.tasks.Tasks } fails { motor.gpu.Error } {
+    let plan = plan_fotos(e, .Directo)?
+    let dirs = plan.imagenes
+    if dirs.len() == 0 { return dirs }
+    for i in 0..e.originales.len() {
+        dirs[i + 1].alta = enteros_metal(mut b, e.originales[i].datos)
+    }
+    for i in 1..plan.usos.len() {
+        let uso = plan.usos[i]
+        if uso == 0 { continue }
+        let foto = e.imagenes[i - 1]
+        if (uso & COMO_ORIGINAL) != 0 { dirs[i].originales = enteros_metal(mut b, nivel_original(foto, false, true)) }
+        if (uso & COMO_ASOCIADA) != 0 { dirs[i].asociados = enteros_metal(mut b, nivel_original(foto, true, true)) }
+        if (uso & COMO_COLOR) != 0 { dirs[i].color = enteros_metal(mut b, piramide(foto, true)) }
+        if (uso & (COMO_MATERIAL | COMO_NORMAL)) != 0 { dirs[i].datos = enteros_metal(mut b, piramide(foto, false)) }
+    }
+    dirs
+}
+
+@derive(Copy)
+priv struct MallaMetal {
+    id: u64, verts: u64, reposo: u64, indices: u64, mats: u64, uv: u64
+}
+
+priv fn malla_metal(mut b: Vec<u8>, mut tam: motor.nativo.Zona, m: Malla, o: Objeto) -> MallaMetal needs { std.Unsafe } {
+    let id = tam.uso / 8
+    tam.u32(m.n_vertices().to_u32())
+    tam.u32(m.n_triangulos().to_u32())
+    let reposo = reales_metal(mut b, m.vertices)
+    let verts = reposo
+    if m.cambia() {
+        verts = alinea_metal(mut b)
+        for i in 0..m.n_vertices() {
+            let (p, n) = vertice_glb(m, o, i)
+            for x in [p.x, p.y, p.z] { b.push_u32_le(std.f32.to_bits(x)) }
+            b.push_u32_le(std.f32.to_bits(m.vertices[i * 8 + 3]))
+            for x in [n.x, n.y, n.z] { b.push_u32_le(std.f32.to_bits(x)) }
+            b.push_u32_le(std.f32.to_bits(m.vertices[i * 8 + 7]))
+        }
+    }
+    let indices = enteros_metal(mut b, m.indices)
+    let mats = enteros_metal(mut b, m.mats)
+    let uv = reales_metal(mut b, m.uv)
+    MallaMetal { id, verts, reposo, indices, mats, uv }
+}
+
+// El mismo trazador que en instante.blood. Cada puntero no nulo es un
+// desplazamiento absoluto. Metal pone los tres planos al cargar la toma.
+pub fn exporta_metal(mut e: Escena, a: Ajustes, n: u32, pose: (f32, mut Escena) -> (), paso: Option<u32> = .None) -> Vec<u8>
+needs { std.Unsafe, motor.nativo.Win, std.tasks.Tasks } fails { motor.gpu.Error } {
+    if a.trozos == 0 || a.reparto == 0 || a.reparto > 16 || a.detalle == 0 || a.detalle > 4 || a.cristal == 0 || a.cristal > 16 || (a.cache != 0 && a.cache != 16) || a.causticas > 4_194_240 ||
+       a.limpiar || a.estabiliza != 0 || !caben_muestras(a) || a.ancho == 0 || a.alto == 0 || a.muestras == 0 {
+        fail motor.gpu.Error { donde: "ajustes no admitidos en la instantánea de Metal", codigo: 0 }
+    }
+    if a.ancho > 32768 / a.detalle || a.alto > 32768 / a.detalle {
+        fail motor.gpu.Error { donde: "resolución de trazado excesiva", codigo: 0 }
+    }
+    // Sin paso se congela la geometría en el centro de la exposición.
+    // Con paso se mueve igual que en fotograma.blood, sin entrelazado.
+    let k = paso ?? 0
+    if k >= a.trozos { fail motor.gpu.Error { donde: "instante fuera del obturador", codigo: 0 } }
+    let instante = if paso is .None { Ajustes { trozos: 1, ..a } } else { a }
+    let (mov, _) = camara_tramo(instante, mut e, n, k, .None, pose)
+    let tiempo = segundo_de(instante, n, k)
+    pose(tiempo, mut e)
+    let no = e.objetos.len()
+    let nm = e.materiales.len()
+    if no == 0 || no > 0x1000000 || nm == 0 {
+        fail motor.gpu.Error { donde: "número de objetos o materiales no válido", codigo: 0 }
+    }
+    for o in e.objetos {
+        if o.malla >= e.mallas.len() || o.material.to_u64() >= nm {
+            fail motor.gpu.Error { donde: "malla o material fuera de la escena", codigo: 0 }
+        }
+    }
+    let opciones = funciones(e)
+    if a.exacto { opciones = opciones | EXACTO } else { opciones = opciones | BARNIZ | DENTRO }
+    if (opciones & PELO) != 0 {
+        for m in e.mallas { if m.curvas { comprueba_hebras(m)? } }
+        opciones = opciones | TUBOS
+        if a.detalle >= 2 && !a.exacto { opciones = opciones | PELO_FINO }
+    }
+    let filtro = filtro_de_pixel(a.filtro_pixel, a.ancho_filtro)
+    if filtro.len() > 0 { opciones = opciones | FILTRO_PIXEL }
+    let tabla = if a.busca_cielo { tabla_del_cielo(e.panorama) } else { [] }
+    if tabla.len() > 0 { opciones = opciones | BUSCA_CIELO }
+    if a.obturador > 0.0 { opciones = opciones | MOV_CAM }
+    if a.guia && a.trozos >= 4 { opciones = opciones | GUIA }
+    if a.ruleta && a.trozos >= 4 { opciones = opciones | RULETA }
+    if a.cache != 0 && !a.exacto && !a.archivar && a.trozos >= 2 { opciones = opciones | CACHE }
+    if usa_fotones(e, a) { opciones = opciones | FOTONES }
+    let blender = e.luces_blender()
+
+    // Se reserva el máximo de luces solo en memoria auxiliar.
+    let zl = motor.nativo.Zona.nueva(MAX_LUCES * 72 + TAM_TRAMOS)
+    defer zl.cierra()
+    let inicio: Vec<i32> = []
+    let luces = escribe_luces(mut zl, e, mut inicio)
+    let vk = mult(64 + TAM_TOMA + no * 32 + e.lamparas.len() * TAM_LAMPARA + filtro.len() * 4, 64)
+    let insts = vk + no * 64
+    let mats = mult(insts + no * 48, 64)
+    let por_material: u64 = 112 + (if (opciones & IMAGENES) != 0 { 56u64 } else { 0 }) + (if (opciones & ALFA) != 0 { 8u64 } else { 0 })
+    let humos = mult(mats + nm * por_material, 64)
+    let cam_mov = mult(humos + e.humos.len() * 96, 64)
+    let tamanos = mult(cam_mov + 80, 64)
+    let fuentes = mult(tamanos + no * 8, 64)
+    let prefijo = motor.nativo.Zona.nueva(fuentes)
+    defer prefijo.cierra()
+    let base = prefijo.base
+    let b: Vec<u8> = Vec.filled(mult(fuentes + std.num.max(zl.uso, TAM_TRAMOS), 64), 0)
+    if zl.uso > 0 { let _ = motor.nativo.Win.trae_u8(mut b[fuentes..fuentes + zl.uso], zl.base, zl.uso) }
+    let panorama = enteros_metal(mut b, e.panorama.pixeles)
+    for x in tabla { b.push_u32_le(x) }
+    let imagenes = imagenes_metal(mut b, e)?
+    let zm = motor.nativo.Zona { base: base + mats, uso: 0, tam: humos - mats }
+    for m in e.materiales { escribe_material(mut zm, m, blender)? }
+    if imagenes.len() > 0 { for m in e.materiales { escribe_mapas(mut zm, m, imagenes)? } }
+    if (opciones & ALFA) != 0 {
+        for m in e.materiales {
+            zm.f32(std.num.clamp(m.opacidad, 0.0, 1.0))
+            zm.f32(if m.alfa == .Recorte { std.f32.max(m.corte, 0.0) } else { -1.0 })
+        }
+    }
+    assert zm.uso == nm * por_material
+    let zs = motor.nativo.Zona { base: base + humos, uso: 0, tam: cam_mov - humos }
+    for h in e.humos { escribe_humo(mut zs, h) }
+    let zq = motor.nativo.Zona { base: base + 64 + TAM_TOMA, uso: 0, tam: vk - 64 - TAM_TOMA }
+    let faroles = escribe_faroles(mut zq, e, mut inicio)
+    let funciones_luz = escribe_lamparas(mut zq, e.lamparas, blender)?
+    for x in filtro { zq.f32(x) }
+    let zt = motor.nativo.Zona { base: base + tamanos, uso: 0, tam: no * 8 }
+    let zv = motor.nativo.Zona { base: base + vk, uso: 0, tam: no * 64 }
+    let zi = motor.nativo.Zona { base: base + insts, uso: 0, tam: no * 48 }
+    let por_caras = materiales_por_caras(e)
+    let caras = mira_caras(por_caras.view_of(), e.materiales.view_of())
+    let fijas: Vec<Option<MallaMetal>> = Vec.filled(e.mallas.len(), .None)
+    for i in 0..no {
+        let o = e.objetos[i]
+        let m = e.mallas[o.malla]
+        let material = e.materiales[o.material.to_u64()]
+        comprueba_fibra(material, m.curvas)?
+        if imagenes.len() > 0 && m.mats.len() == 0 { comprueba_uv(material, m.uv.len() != 0)? }
+        let g = if fijas[o.malla] is .Some(guardada) { guardada } else {
+            valida_malla_glb(m, o, nm) catch { ErrorGlb { que } => fail motor.gpu.Error { donde: que.clone(), codigo: 0 } }
+            for k in por_caras[o.malla] {
+                comprueba_fibra(e.materiales[k.to_u64()], false)?
+                if imagenes.len() > 0 { comprueba_uv(e.materiales[k.to_u64()], m.uv.len() != 0)? }
+            }
+            let nueva = if m.curvas { malla_metal(mut b, mut zt, tubos(m), o) } else { malla_metal(mut b, mut zt, m, o) }
+            if !m.cambia() { fijas[o.malla] = .Some(nueva) }
+            nueva
+        }
+        let farol = inicio[i] == FAROL
+        escribe_filas(mut zv, if farol { o.t.mul(math.Transform.from_scale(math.Vec3.splat(FAROL_MAYOR))) } else { o.t })
+        let cara = caras[o.malla]
+        let cornea = g.mats == 0 && material.sin_sombra && material.cristal > 0.0
+        let vista = if farol { 8u32 } else if cornea { 4u32 } else { 1u32 }
+        let mascara: u32 = if !o.visible { 0 } else if farol { vista } else if cara.translucido || material.translucido > 0.0 { vista | 2 } else { vista }
+        if mascara != 0 && !farol {
+            if o.en_camara { mascara = mascara | 16 }
+            if o.da_sombra && !cornea { mascara = mascara | 32 }
+        }
+        zv.u32(i.to_u32() | (mascara << 24))
+        zv.u32((if m.curvas { 0u32 } else if cara.transparente || material.transparente() { 9u32 } else { 1u32 }) << 24)
+        zv.u64(g.id)
+        zi.u64(g.verts)
+        zi.u64(g.reposo)
+        zi.u64(g.indices)
+        zi.u64(g.mats)
+        zi.u32(o.material)
+        zi.u32(if m.curvas { 0xFFFF_FFFEu32 } else { inicio[i].to_u32() })
+        zi.u64(g.uv)
+    }
+
+    let v = e.revelado
+    let grado = alinea_metal(mut b)
+    for x in [v.resplandor, v.exposicion, v.contraste, v.saturacion, v.vineta, v.grano] { b.push_u32_le(std.f32.to_bits(x)) }
+    b.push_u32_le(n)
+    for x in [v.tinte.x, v.tinte.y, v.tinte.z, v.fundido] { b.push_u32_le(std.f32.to_bits(x)) }
+    b.push_u32_le(a.detalle)
+    if (opciones & FOTONES) != 0 {
+        let cristales = motor.nativo.Zona.nueva(no * 16)
+        defer cristales.cierra()
+        let cuantos = escribe_cristales(mut cristales, e)
+        b.push_u32_le(cuantos)
+        b.push_u32_le(a.causticas)
+        b.push_u32_le(a.semilla)
+        b.push_u32_le(0)
+        for i in 0..(cristales.uso / 4) { b.push_u32_le(motor.nativo.lee_u32(cristales.base + i * 4)) }
+    }
+    prefijo.u32(0x314D5452)
+    prefijo.u32(opciones)
+    prefijo.u32(no.to_u32())
+    prefijo.u32(nm.to_u32())
+    prefijo.u64(vk)
+    prefijo.u64(tamanos)
+    prefijo.u32(if blender { 1 } else { 0 })
+    prefijo.u32((zt.uso / 8).to_u32())
+    prefijo.u64(b.len())
+    prefijo.u64(funciones_luz.to_u64())
+    prefijo.u64(grado)
+    assert prefijo.uso == 64
+    let z = motor.nativo.Zona { base: base + 64, uso: 0, tam: TAM_TOMA }
+    let c = e.camara
+    let (lado, alto) = ejes_de(c)
+    z.u64(0)
+    z.u64(insts)
+    z.u64(mats)
+    z.u64(fuentes)
+    z.u64(0)
+    z.u64(0)
+    z.u64(0)
+    z.u64(panorama)
+    z.vec3(c.ojo)
+    z.f32(c.lente)
+    z.vec3(lado)
+    z.f32(if c.foco > 0.0 { c.foco } else { c.mira.distance(c.ojo) })
+    z.vec3(alto)
+    z.f32(std.f32.tan(c.fov * 0.5 * 0.017453292))
+    z.vec3(c.mira.sub(c.ojo).normalize_or_zero())
+    z.u32(e.lamparas.len().to_u32())
+    z.u32(a.ancho * a.detalle)
+    z.u32(a.alto * a.detalle)
+    assert z.uso == TOMA_MUESTRA
+    z.u32(0)
+    z.u32(a.muestras)
+    z.u32(semilla_de(a, n).wrapping_mul(2654435761).wrapping_add(77))
+    z.u32(a.rebotes)
+    z.u32(luces)
+    z.f32(a.tope)
+    assert z.uso == TOMA_TROZO
+    z.u32(0)
+    z.u32(a.trozos)
+    z.f32(tiempo)
+    z.u32(nm.to_u32())
+    z.vec3(e.cielo.sol.normalize_or_zero())
+    z.f32(std.f32.cos(e.cielo.radio_sol * 0.017453292))
+    z.vec3(e.cielo.luz_sol)
+    z.f32(e.cielo.estrellas)
+    z.vec3(e.cielo.cenit)
+    z.f32(if panorama != 0 { e.panorama.desplazamiento } else { e.cielo.curva })
+    z.vec3(e.cielo.horizonte)
+    z.u32(e.panorama.ancho)
+    z.vec3(e.cielo.suelo)
+    z.u32(e.panorama.alto)
+    assert z.uso == 256
+    z.u64(if e.humos.len() == 0 { 0u64 } else { humos })
+    z.u32(e.humos.len().to_u32())
+    z.vec3(e.bruma.color)
+    z.f32(e.bruma.densidad)
+    z.u32(if a.exacto { a.rebotes } else { a.rebotes_humo })
+    z.u64(64 + TAM_TOMA)
+    z.u32(faroles)
+    z.f32(std.f32.cos(std.f32.min(e.cielo.radio_sol * e.cielo.sol_en_cristal, 90.0) * 0.017453292))
+    z.u32(if a.exacto { 1u32 } else { a.cristal })
+    z.u32(if a.exacto { 1u32 } else { a.reparto })
+    z.f32(0.18 / std.f32.max(e.revelado.exposicion, 0.0001))
+    z.f32(a.fallo)
+    assert z.uso == 320
+    if mov is .Some((c0, c1)) {
+        let zc = motor.nativo.Zona { base: base + cam_mov, uso: 0, tam: 80 }
+        escribe_cam_mov(mut zc, c0, c1)
+        z.u64(cam_mov)
+    } else { z.u64(0) }
+    z.u32(if paso is .None { 0u32 } else { k + 1 })
+    z.u32(0)
+    assert z.uso == TAM_TOMA
+    let _ = motor.nativo.Win.trae_u8(mut b[0..fuentes], base, fuentes)
+    b
+}

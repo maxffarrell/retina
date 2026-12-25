@@ -1,0 +1,52 @@
+namespace instantanea
+
+priv fn valor(nombre: str, defecto: u32) -> u32 needs { std.sys.Env } {
+    if std.sys.Env.var("METAL_$nombre") is .Some(x) {
+        return std.num.min(std.num.parse_u64(x) ?? 0xFFFF_FFFF, 0xFFFF_FFFF).to_u32()
+    }
+    defecto
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, image.Error } {
+    let args = std.os.args()
+    if args.len() != 5 {
+        std.sys.Stdio.eprintln("Uso: exporta <escena> <archivo.rtm> <ancho> <muestras> <fotograma>")
+        return 2
+    }
+    let w = std.num.parse_u64(args[2]) ?? 0
+    let spp = std.num.parse_u64(args[3]) ?? 0
+    let n = std.num.parse_u64(args[4]) ?? 0xFFFF_FFFF
+    if w < 32 || w > 8192 || spp == 0 || spp > 65536 || n >= 0xFFFF_FFFF { return 2 }
+    let trozos = valor("TROZOS", 1)
+    if trozos > 4096 { return 2 }
+    let paso: Option<u32> = .None
+    if std.sys.Env.var("METAL_INSTANTE") is .Some(x) {
+        let k = std.num.parse_u64(x) ?? 4096
+        if k >= trozos.to_u64() { return 2 }
+        paso = .Some(k.to_u32())
+    }
+    let a = motor.Ajustes {
+        ancho: w.to_u32(), alto: valor("ALTO", (w.to_f32() / 4.78).to_u32() * 2), trozos,
+        muestras: spp.to_u32(), limpiar: false, cache: valor("CACHE", 0), filtro_imagenes: .Directo,
+        guia: valor("GUIA", 0) == 1, ruleta: valor("RULETA", 0) == 1, semilla: valor("SEMILLA", 0),
+        detalle: valor("DETALLE", 1), reparto: valor("REPARTO", 1), cristal: valor("CRISTAL", 1),
+        exacto: valor("EXACTO", 0) == 1, causticas: valor("CAUSTICAS", 0)
+    }
+    provide { std.Unsafe, std.tasks.PoolTasks } {
+        provide { motor.nativo.Win } {
+            try {
+                let datos = if args[0] == "feria" { cortos.feria.instantanea(a, n.to_u32(), paso)? }
+                            else if args[0] == "vela" { cortos.vela.instantanea(a, n.to_u32(), paso)? }
+                            else if args[0].ends_with(".glb") { cortos.carga.instantanea(args[0], a, n.to_u32(), paso)? }
+                            else { cortos.ruidos.instantanea(args[0], a, n.to_u32(), paso)? }
+                std.sys.Fs.write_atomic(args[1], datos.view_of())?
+                0
+            } catch {
+                motor.glb.Error { que } => { std.sys.Stdio.eprintln(que); 1 }
+                motor.ErrorTextura { que } => { std.sys.Stdio.eprintln(que); 1 }
+                motor.gpu.Error { donde, .. } => { std.sys.Stdio.eprintln(donde); 1 }
+                _ => ?
+            }
+        }
+    }
+}
