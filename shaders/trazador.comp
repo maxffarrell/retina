@@ -127,9 +127,19 @@ vec3 camino(vec3 o, vec3 d, out vec3 alb, out vec3 nor) {
     bool al_cielo = rayQueryGetIntersectionTypeEXT(q, true) == gl_RayQueryCommittedIntersectionNoneEXT; float largo = al_cielo ? 1e6 : rayQueryGetIntersectionTEXT(q, true);
 #ifdef LUCES_BLENDER
     if (L_TOPES) g_rebote_luz = reb;
-    vec3 T_lampara = T;   // la bruma que apaga una lámpara es la que hay hasta ella, no hasta lo que tenga detrás
 #endif
     if (CON_CACHE) huella += largo * abre;
+    // Las lámparas que cruza el rayo, antes de que el humo o la superficie de detrás cambien su fuerza
+#ifdef LUCES_BLENDER
+    if (CON_LAMPARAS && (L_VISIBLES || !(recto && reb == 0u)) && caustica != 2u) {
+      vec3 luz = T * reflejo_lamparas(o, d, largo, pdf, L_VISIBLES && recto && reb == 0u, reb == 0u);
+#else
+    if (CON_LAMPARAS && !(recto && reb == 0u) && caustica != 2u) {
+      vec3 luz = T * reflejo_lamparas(o, d, largo, pdf, reb == 0u);
+#endif
+      luz = recorta(luz, reb);
+      L += luz;
+    }
     if (CON_HUMO) {
       HumoG h; float t = -1.; if (CON_CAJAS) { if (fin) T *= cruza_humo(o, d, largo); else t = choca_humo(o, d, largo, h); }
       // la bruma lejana solo la ve la cámara y no tapa el cielo
@@ -143,17 +153,6 @@ vec3 camino(vec3 o, vec3 d, out vec3 alb, out vec3 nor) {
         if (!sigue(T, max(T.x, max(T.y, T.z)), reb, L)) break;
         continue;
       }
-    }
-#ifdef LUCES_BLENDER
-    if (CON_LAMPARAS && (L_VISIBLES || !(recto && reb == 0u)) && caustica != 2u) {
-      bool camara = L_VISIBLES && recto && reb == 0u;
-      vec3 luz = (camara ? T_lampara : T) * reflejo_lamparas(o, d, largo, pdf, camara);
-#else
-    if (CON_LAMPARAS && !(recto && reb == 0u) && caustica != 2u) {
-      vec3 luz = T * reflejo_lamparas(o, d, largo, pdf);
-#endif
-      luz = recorta(luz, reb);
-      L += luz;
     }
     if (al_cielo) {
       vec3 c = cielo(d); if (pdf < 0. && caustica != 2u) c += disco_sol(d, recto && reb == 0u ? T_.sol_cos : T_.sol_cos_cristal);

@@ -1,7 +1,7 @@
 // Compara las opciones de las luces de Blender con Cycles, una por imagen, sobre un suelo, una pared, una chapa y una tapa que da sombra.
 // Los valores de la tabla son de Cycles 5.2 en la misma escena con 8192 muestras por píxel. Los hace pruebas/luces_cycles.py.
 //   motor.comprueba_luces [carpeta|-] [casos]   con carpeta, guarda además cada imagen en luz lineal; los casos van con comas
-// Hay dos casos más, que Retina compara consigo mismo: `cache` (el límite de rebotes, con la caché de luz) y `bruma`.
+// Hay tres casos más, que Retina compara consigo mismo: `cache` (el límite de rebotes, con la caché de luz), `bruma` y `humo`.
 namespace motor.comprueba_luces
 
 const CASOS: [str; 20] = ["esfera", "disco", "foco", "lineal", "constante", "suavizado", "panel", "sin_sombra", "rebotes0", "rebotes1", "sin_mis", "visible", "frente", "dorso", "reflejo", "incidente", "plastico", "tulipa", "pulido", "dibujo"]
@@ -243,6 +243,46 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.En
     aparta([luz[0] / luz[2], luz[1] / luz[2]], [queda, queda])
 }
 
+/// El humo apaga una lámpara solo si está antes que ella. Se ve en un suelo de espejo y el humo es negro, así que queda
+/// exp(-densidad · recorrido). En el último caso el rayo cruza antes humo blanco, donde la luz da un solo bote: el tramo de después
+/// tampoco puede contar lo que hay detrás de la lámpara. `blender`: con los programas de sus luces o con los de siempre.
+priv fn con_humo(blender: bool) -> Vec<f32>
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error } {
+    let e = motor.Escena.nueva()
+    let _ = cuadro(mut e, math.Vec3.ZERO, math.Vec3.new(3.0, 0.0, 0.0), math.Vec3.new(0.0, 0.0, -3.0), motor.Material { base: math.Vec3.ONE, metal: 1.0, rugosidad: 0.0 })
+    // La cámara mira al espejo, y el rayo del centro da en el centro de la lámpara, un metro por encima
+    e.camara = motor.Camara { ojo: math.Vec3.new(0.0, 1.0, 2.0), mira: math.Vec3.ZERO, fov: 30.0 }
+    e.cielo = motor.Cielo { cenit: math.Vec3.ZERO, horizonte: math.Vec3.ZERO, suelo: math.Vec3.ZERO, luz_sol: math.Vec3.ZERO }
+    let l = motor.Lampara { tipo: .Rectangulo, posicion: math.Vec3.new(0.0, 1.0, -2.0), luz: math.Vec3.ZERO }
+    panel(mut l, math.Vec3.new(0.0, -1.0, -0.001), 1.0, 1.0, 20.0)
+    e.lamparas = [l]
+    for color in [math.Vec3.ONE, math.Vec3.ZERO] {
+        e.humos.push(motor.Humo { centro: math.Vec3.ZERO, medio: math.Vec3.ONE, densidad: 0.0, color, adelante: if color.x > 0.0 { 0.8 } else { 0.0 } })
+    }
+    // En modo normal, porque `exacto` no hace caso de `rebotes_humo`
+    let a = motor.Ajustes { ancho: 160, alto: 100, trozos: 32, muestras: 8, rebotes: 8, rebotes_humo: 0, cache: 0, tope: 1.0e9, limpiar: false, estabiliza: 0, filtro_pixel: .Harris, validar: true }
+    let r = motor.Render.nuevo(a, e, motor.Shaders.lee_para("shaders", blender)?)?
+    defer r.cierra()
+    // Entre qué alturas está el humo negro (sin nada, delante, dentro y detrás) y cuánto mide el blanco. Donde no hay negro queda
+    // una pizca, y va el segundo: así los sorteos son los mismos con él y sin él.
+    let luz: Vec<f32> = []
+    for (desde, hasta, blanco) in [(0.0f32, 1.0f32, 0.0f32), (0.3, 0.7, 0.0), (0.5, 1.5, 0.0), (1.2, 2.2, 0.0), (0.0, 1.0, 0.8), (1.2, 2.2, 0.8)] {
+        e.humos[0].centro = math.Vec3.new(0.0, 0.5, -1.5)
+        e.humos[0].medio = math.Vec3.new(3.0, 0.4, 1.4)
+        e.humos[0].densidad = blanco
+        e.humos[1].centro = math.Vec3.new(0.0, (desde + hasta) * 0.5, -2.5)
+        e.humos[1].medio = math.Vec3.new(3.0, (hasta - desde) * 0.5, 2.4)
+        e.humos[1].densidad = if desde > 0.0 { 0.5 } else { 1.0e-6 }
+        let _ = r.fotograma(mut e, 0, { _, mut _x => () })?
+        luz.push(r.luz_en(76, 46, 8)?.x)
+    }
+    let metro = std.f32.exp(-0.5 * std.f32.sqrt(5.0))   // lo que queda al subir un metro: el rayo sube uno por cada dos que avanza
+    [
+        aparta([luz[1] / luz[0]], [std.f32.pow(metro, 0.4)]), aparta([luz[2] / luz[0]], [std.f32.pow(metro, 0.5)])
+        aparta([luz[3] / luz[0]], [1.0]), aparta([luz[5] / luz[4]], [1.0])
+    ]
+}
+
 priv fn di(caso: str, peor: f32, contra: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
     let bien = peor < MARGEN
     std.sys.Stdio.write_out("${if bien { "bien" } else { "MAL" }} $caso: a ${peor * 100.0} % $contra\n")?
@@ -255,6 +295,7 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std
     for c in CASOS { hay.push(c.clone()) }
     hay.push("cache")
     hay.push("bruma")
+    hay.push("humo")
     let pedidos = if args.len() > 1 { args[1].split(",") } else { hay.clone() }
     for c in pedidos {
         if !hay.contains(c) {
@@ -282,6 +323,14 @@ pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std
                 }
                 if pedidos.contains("cache") { mal += di("cache", con_cache()?, "en la peor zona, con la caché de luz y sin ella")? }
                 if pedidos.contains("bruma") { mal += di("bruma", con_bruma()?, "de lo que deja pasar la bruma hasta la lámpara")? }
+                if pedidos.contains("humo") {
+                    for blender in [true, false] {
+                        let peor = con_humo(blender)?
+                        let programas = if blender { "" } else { ", programas de siempre" }
+                        let donde: [str; 4] = ["delante", "dentro", "detrás", "detrás, tras el último bote"]
+                        for i in 0..4 { mal += di("humo ${donde[i]}$programas", peor[i], "de lo que deja pasar hasta la lámpara")? }
+                    }
+                }
                 mal
             } catch {
                 motor.gpu.Error { donde, codigo } => { std.sys.Stdio.eprintln("$donde ($codigo)"); 99u8 }

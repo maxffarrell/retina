@@ -138,22 +138,38 @@ vec3 golpe_lampara(LamparaG l, vec3 p, vec3 d, float limite, float pdf) {
   return l.luz * (apertura(l, d, d2) * peso_luz(pdf, 1. / (2. * PI * ancho)) / (PI * r2));
 }
 
+// Cuánto deja pasar el aire hasta una lámpara que está en el camino del rayo. El humo que tenga detrás no la apaga.
+// `bruma`: si cuenta la lejana, que solo la ve la cámara. Como al cielo, al sol no lo tapa.
+float aire(LamparaG l, vec3 p, vec3 d, bool bruma) {
+  vec3 q = l.p - p; float t; uint tipo = l.tipo;
 #ifdef LUCES_BLENDER
-vec3 reflejo_lamparas(vec3 p, vec3 d, float limite, float pdf, bool camara) {
+  tipo &= L_TIPO;
+  if (tipo < 2u && es_disco(l.tipo, l.radio)) t = dot(q, q) / dot(q, d); else
+#endif
+  t = tipo == 2u ? 1e6 : tipo >= 3u ? dot(l.eje, q) / dot(l.eje, d) : distancia_bola(q, d, l.radio);
+  float v = bruma && tipo != 2u && T_.bruma_densidad > 0. ? exp(-T_.bruma_densidad * t) : 1.;
+  return CON_CAJAS ? v * cruza_humo(p, d, t) : v;
+}
+
+#ifdef LUCES_BLENDER
+vec3 reflejo_lamparas(vec3 p, vec3 d, float limite, float pdf, bool camara, bool bruma) {
   vec3 suma = vec3(0.);
   for (uint i = 0u; i < T_.n_lamparas; ++i) {
     LamparaG l = lampara(i);
     if (L_VISIBLES && camara ? (l.tipo & L_CAMARA) == 0u : L_DIRECTAS && (l.tipo & L_SIN_MIS) != 0u) continue;
     vec3 luz = golpe_lampara(l, p, d, limite, pdf);
-    if (CON_HUMO && L_VISIBLES && camara && T_.bruma_densidad > 0. && lum(luz) > 0.) luz *= exp(-T_.bruma_densidad * distancia_lampara(l, l.p - p, d));
-    suma += luz;
+    suma += CON_HUMO && lum(luz) > 0. ? luz * aire(l, p, d, bruma) : luz;
   }
   return suma;
 }
 #else
-vec3 reflejo_lamparas(vec3 p, vec3 d, float limite, float pdf) {
+vec3 reflejo_lamparas(vec3 p, vec3 d, float limite, float pdf, bool bruma) {
   vec3 suma = vec3(0.);
-  for (uint i = 0u; i < T_.n_lamparas; ++i) suma += golpe_lampara(lampara(i), p, d, limite, pdf);
+  for (uint i = 0u; i < T_.n_lamparas; ++i) {
+    LamparaG l = lampara(i);
+    vec3 luz = golpe_lampara(l, p, d, limite, pdf);
+    suma += CON_HUMO && lum(luz) > 0. ? luz * aire(l, p, d, bruma) : luz;
+  }
   return suma;
 }
 #endif

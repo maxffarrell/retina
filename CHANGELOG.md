@@ -54,6 +54,7 @@ Everything since the first upload (`3a0cee8`, 23 December 2026). How much each t
 
 ### Fixed
 
+- Smoke behind a lamp no longer dims the lamp in mirrors, metal and glass. Only the smoke and mist between the lamp and the surface count now. In our test scene the reflected lamp lost up to 73 % of its light.
 - Rough gold, copper and other colored metals were too bright and too pale, up to 20 % seen from the side. The light that bounces several times inside the surface now takes on the color of the metal each time, as in Cycles.
 - Neighbouring frames could leave a faint trace of fur on the background after the fur moved away.
 - When fur passes in front of the background and the light changes at the same moment, a flash from a neighbouring frame no longer stays on that background.
@@ -70,5 +71,6 @@ Everything since the first upload (`3a0cee8`, 23 December 2026). How much each t
 - A seed (`semilla`) of 65536 or more stopped the program. Now every 32-bit seed works and gives its own noise. Smaller seeds give the same picture as before, byte for byte.
 - A live session given a frame number over 32 bits traced another frame without saying so, and `strip` close to that limit closed the session. Now it answers with an error, and the last frame it accepts is 10,000,000. Asking for more samples per pixel than the tracer can count is also an error, not a crash.
 - A matte material without metal (`ior: 1.0`, or no specular in a GLB) still reflected light at grazing angles unless `exacto` was on, so scenes full of matte surfaces came out too bright. Now it does not. Other materials do not change.
+- A cut no longer leaves a mark on the frames next to it. When the shutter was still open as the next shot began, the last frame of a shot was smeared from one camera to the other. That happens with `obturador: 1.0`, or when a cut does not fall on a whole frame. With `estabiliza`, frames next to a cut also came out slightly different depending on the other shot, and different again if you went back to them. Now they are the same, byte for byte, whatever is on the other side. `toma` is what tells Retina that a new shot starts.
 
 [Unreleased]: https://github.com/BenGFly/retina/compare/3a0cee8...main

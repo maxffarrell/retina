@@ -36,14 +36,6 @@ float caida_lampara(LamparaG l, uint marcas, float t) {
   return f;
 }
 
-// Hasta dónde llega un rayo que ya se sabe que acierta. El sol está en el infinito y, como al cielo, la bruma no lo tapa.
-float distancia_lampara(LamparaG l, vec3 q, vec3 d) {
-  uint tipo = l.tipo & L_TIPO;
-  if (tipo == 2u) return 0.;
-  if (tipo >= 3u) return dot(l.eje, q) / dot(l.eje, d);
-  return es_disco(l.tipo, l.radio) ? dot(q, q) / dot(q, d) : distancia_bola(q, d, l.radio);
-}
-
 // Para Cycles, un brillo por debajo de esta rugosidad es un espejo, y a un espejo solo llega la luz que encuentra el rebote. Una
 // lámpara sin importancia múltiple no sale en los rebotes, así que ahí no se ve. En capas() esa rugosidad ya no se distingue de 0,03.
 const float ESPEJO = .00376;

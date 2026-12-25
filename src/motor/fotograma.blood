@@ -132,13 +132,27 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
 
 /// Las posturas del fotograma anterior y del siguiente, vistas desde el segundo `t` del fotograma `n`.
 priv fn escribe_vecinas(r: Render, mut e: Escena, n: u32, t: f32, pose: (f32, mut Escena) -> ()) needs { std.Unsafe } {
+    let paso = 1.0 / r.a.fps
     pose(t, mut e)
     let ahora = e.camara
     // antes del primer fotograma no hay nada: `pose` no tiene por qué admitir tiempos negativos
-    if n > 0 { pose(t - 1.0 / r.a.fps, mut e) }
-    escribe_postura(r, e, ahora, 0)
-    pose(t + 1.0 / r.a.fps, mut e)
-    escribe_postura(r, e, ahora, 1)
+    if n > 0 { pose(t - paso, mut e) }
+    let antes = e.camara.toma == ahora.toma
+    if antes { escribe_postura(r, e, 0) }
+    pose(t + paso, mut e)
+    let despues = e.camara.toma == ahora.toma
+    if despues { escribe_postura(r, e, 1) }
+    if antes && despues { return }
+    // Al otro lado de un corte cada pieza está donde la pone el otro plano: ese salto no es de nada que se mueva. Se supone que todo
+    // sigue al paso que lleva en este.
+    pose(t, mut e)
+    if (antes && n > 0) || despues {
+        let aqui = postura_inicial(e)
+        pose(if despues { t + paso } else { t - paso }, mut e)
+        refleja(mut e, aqui, ahora)
+    }
+    if !antes { escribe_postura(r, e, 0) }
+    if !despues { escribe_postura(r, e, 1) }
 }
 
 /// El número del que salen los azares del fotograma `n`. En un mismo fotograma, dos semillas nunca dan el mismo.
@@ -157,6 +171,8 @@ priv fn borde_de(a: Ajustes, n: u32, borde: u32) -> f32 {
 }
 
 /// Cámara al inicio y al final del tramo `k`. Si el obturador es cero o la cámara no se mueve, devuelve `.None`.
+/// Si entre los dos cae un corte, ir de una a otra sería un barrido de plano a plano: se queda en el plano del centro del tramo,
+/// que es el que se traza. Pasa en cada corte con el obturador abierto del todo, que se cierra justo donde empieza el plano siguiente.
 priv fn camara_tramo(a: Ajustes, mut e: Escena, n: u32, k: u32, prev: Option<Camara>, pose: (f32, mut Escena) -> (), fin: Option<Camara> = .None) -> (Option<(Camara, Camara)>, Option<Camara>) {
     if a.obturador <= 0.0 { return (.None, .None) }
     let c0 = match prev {
@@ -173,11 +189,50 @@ priv fn camara_tramo(a: Ajustes, mut e: Escena, n: u32, k: u32, prev: Option<Cam
             e.camara
         }
     }
-    if camara_igual(c0, c1) { (.None, .Some(c1)) } else { (.Some((c0, c1)), .Some(c1)) }
+    if camara_igual(c0, c1) { return (.None, .Some(c1)) }
+    if c0.toma == c1.toma { return (.Some((c0, c1)), .Some(c1)) }
+    pose(segundo_de(a, n, k), mut e)
+    let (d0, d1) = sin_corte(c0, e.camara, c1)
+    (if camara_igual(d0, d1) { .None } else { .Some((d0, d1)) }, .Some(c1))
+}
+
+/// Las dos puntas de un tramo con un corte dentro y con `m` en el centro: la del otro plano pasa a ser la que lleva el paso de este.
+priv fn sin_corte(c0: Camara, m: Camara, c1: Camara) -> (Camara, Camara) {
+    if c0.toma == m.toma { return (c0, camara_al_otro_lado(m, c0)) }
+    if c1.toma == m.toma { return (camara_al_otro_lado(m, c1), c1) }
+    (m, m)
 }
 
 /// En qué segundo cae el instante `k` del fotograma `n`.
 priv fn segundo_de(a: Ajustes, n: u32, k: u32) -> f32 {
     let dentro = (k.to_f32() + 0.5) / a.trozos.to_f32() * a.obturador
     (n.to_f32() + dentro) / a.fps
+}
+
+// El plano 2 empieza en el segundo 1, muy lejos del 1; los dos avanzan a su paso.
+priv fn dos_planos(t: f32, mut e: Escena) {
+    e.camara = if t < 1.0 { Camara { ojo: math.Vec3.new(t, 0.0, 4.0), mira: math.Vec3.ZERO, toma: 1 } }
+        else { Camara { ojo: math.Vec3.new(50.0 + 2.0 * t, 0.0, 9.0), mira: math.Vec3.ZERO, fov: 12.0, lente: 0.1, toma: 2 } }
+}
+
+test "un tramo del obturador no va de un plano a otro" {
+    let e = Escena.nueva()
+    let a = Ajustes { ancho: 64, alto: 64, trozos: 4, obturador: 1.0, fps: 8.0 }
+    // El último tramo del 7 acaba justo en el corte
+    let (mov, sig) = camara_tramo(a, mut e, 7, 3, .None, { t, mut x => dos_planos(t, mut x) })
+    let nada = Camara { ojo: math.Vec3.ZERO, mira: math.Vec3.ZERO }
+    let (c0, c1) = mov ?? (nada, nada)
+    assert c0.toma == 1 && c1.toma == 1 && std.f32.abs(c0.ojo.x - 0.96875) < 1.0e-5 && std.f32.abs(c1.ojo.x - 1.0) < 1.0e-5
+    assert c1.ojo.z == 4.0 && c1.fov == c0.fov && c1.lente == 0.0
+    // El siguiente tramo empieza ya en el otro plano
+    let s = sig ?? nada
+    assert s.toma == 2 && s.ojo.x == 52.0
+    // Un corte en medio de un tramo: manda el plano del centro
+    let uno = Camara { ojo: math.Vec3.new(1.0, 0.0, 4.0), mira: math.Vec3.ZERO, toma: 1 }
+    let dos = Camara { ojo: math.Vec3.new(8.0, 0.0, 4.0), mira: math.Vec3.ZERO, toma: 2 }
+    let (d0, d1) = sin_corte(uno, Camara { ojo: math.Vec3.new(7.5, 0.0, 4.0), ..dos }, dos)
+    assert d0.toma == 2 && d0.ojo.x == 7.0 && d1.ojo.x == 8.0
+    // Y una cámara quieta sigue sin moverse
+    let (q0, q1) = sin_corte(uno, uno, dos)
+    assert camara_igual(q0, uno) && camara_igual(q1, uno)
 }

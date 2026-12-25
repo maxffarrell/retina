@@ -266,6 +266,14 @@ priv fn camara_igual(a: Camara, b: Camara) -> bool {
         && a.giro == b.giro && a.fov == b.fov && a.lente == b.lente && a.foco == b.foco
 }
 
+/// Donde estaría la cámara si pasara de largo por `c` viniendo de `d`: igual de lejos, al otro lado. Si es la misma, sale `c` tal cual.
+priv fn camara_al_otro_lado(c: Camara, d: Camara) -> Camara {
+    Camara {
+        ojo: c.ojo.scale(2.0).sub(d.ojo), mira: c.mira.scale(2.0).sub(d.mira), giro: 2.0 * c.giro - d.giro
+        fov: std.f32.max(2.0 * c.fov - d.fov, 0.0), lente: std.f32.max(2.0 * c.lente - d.lente, 0.0), foco: std.f32.max(2.0 * c.foco - d.foco, 0.0), ..c
+    }
+}
+
 priv fn escribe_cam_mov(mut z: motor.nativo.Zona, c0: Camara, c1: Camara) needs { std.Unsafe } {
     let f0 = c0.mira.sub(c0.ojo).normalize_or_zero()
     let (l0, a0) = ejes_de(c0)

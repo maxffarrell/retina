@@ -298,7 +298,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { ErrorCrudo, m
         if yo + radio > 0xFFFF_FFFF { fail ErrorCrudo { que: "la ventana de $n se sale del intervalo de fotogramas" } }
         for j in desde..yo + radio + 1 { let _ = busca_crudo(r, j.to_u32())? }
         r.limpio = NADIE
-        junta_huecos(mut r, yo, v, f.camara)?
+        junta_huecos(mut r, yo, v)?
     } else if r.limpio != yo {
         r.g.empieza()?
         r.g.copia(r.crudos[c].planos, r.planos, bytes_crudo(r.a, false))

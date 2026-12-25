@@ -14,6 +14,8 @@ priv const CAMARAS: u64 = 128
 priv const POR_PIXEL: u64 = 28
 /// Con `previos`, además la luz sin limpiar, la normal y el color sin limpiar.
 priv const POR_PIXEL_CRUDO: u64 = 40
+/// Al final de cada hueco, la lente y el enfoque con que se vio: 8 bytes. Los escribe y los lee estabiliza.comp.
+priv const LENTE: u64 = 8
 /// Dónde empiezan los pasos, en bytes por píxel. Igual que en estable.glsl.
 priv const EN_PASOS: u64 = 8
 
@@ -36,9 +38,9 @@ priv struct Estable {
     huecos: Vec<motor.gpu.Bufer>
     /// Con qué escena y qué semilla se hizo lo que hay en los huecos.
     firma: u64 = 0
-    /// Qué fotograma hay en cada hueco, de qué toma es y cómo se revela.
+    /// Qué fotograma hay en cada hueco, con qué cámara se vio y cómo se revela. De la cámara salen la toma y el desenfoque.
     tiene: Vec<u64>
-    tomas: Vec<u32>
+    camaras: Vec<Camara>
     /// Posturas por trozo de cada fotograma. Los vecinos pueden tener otra velocidad.
     fases: Vec<u32>
     mapas_paso: Vec<u64>
@@ -61,7 +63,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
     let dobladas: Vec<u64> = []
     let huecos: Vec<motor.gpu.Bufer> = []
     let tiene: Vec<u64> = []
-    let tomas: Vec<u32> = []
+    let camaras: Vec<Camara> = []
     let revelados: Vec<Revelado> = []
     let limpio: Vec<bool> = []
     if radio > 0 {
@@ -72,10 +74,10 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
             }
         }
         for _ in 0..2 * radio + 1 {
-            huecos.push(g.bufer(a.ancho.to_u64() * a.alto.to_u64() * (if previos > 0 { POR_PIXEL_CRUDO } else { POR_PIXEL }), .Grafica)?)
+            huecos.push(g.bufer(a.ancho.to_u64() * a.alto.to_u64() * (if previos > 0 { POR_PIXEL_CRUDO } else { POR_PIXEL }) + LENTE, .Grafica)?)
             limpio.push(false)
             tiene.push(NADIE)
-            tomas.push(0)
+            camaras.push(Camara { ojo: math.Vec3.ZERO, mira: math.Vec3.Z, fov: 45.0 })
             revelados.push(Revelado {})
         }
     }
@@ -85,16 +87,33 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
         radio, previos, limpio, fases: Vec.filled(huecos.len(), 1), mapas_paso: Vec.filled(huecos.len(), 0)
         movimiento
         junta
-        subida, posturas, dobladas, huesos, formas, n_huesos, n_pesos, huecos, tiene, tomas, revelados
+        subida, posturas, dobladas, huesos, formas, n_huesos, n_pesos, huecos, tiene, camaras, revelados
     }
 }
 
-/// Apunta cómo está la escena en el fotograma anterior (`lado` 0) o en el siguiente (1). Si entre medias hay un corte, se
-/// deja la cámara de `ahora`: la del otro plano daría saltos que no son de nada que se mueva.
-priv fn escribe_postura(r: Render, e: Escena, ahora: Camara, lado: u64) needs { std.Unsafe } {
+/// Lleva cada pieza y la cámara al otro lado de `aqui`, igual de lejos de lo que están ahora. Lo quieto se queda justo donde estaba.
+priv fn refleja(mut e: Escena, aqui: PosturaInicial, c: Camara) {
+    for p in aqui.piezas {
+        let i = p.indice
+        e.objetos[i].t = al_otro_lado(p.t, e.objetos[i].t)
+        for k in 0..std.num.min(p.nh, e.objetos[i].huesos.len()) { e.objetos[i].huesos[k] = al_otro_lado(aqui.huesos[p.hueso + k], e.objetos[i].huesos[k]) }
+        for k in 0..std.num.min(p.nf, e.objetos[i].pesos_formas.len()) { e.objetos[i].pesos_formas[k] = 2.0 * aqui.formas[p.forma + k] - e.objetos[i].pesos_formas[k] }
+    }
+    e.camara = camara_al_otro_lado(c, e.camara)
+}
+
+priv fn al_otro_lado(a: math.Transform, b: math.Transform) -> math.Transform {
+    math.Transform {
+        x_axis: a.x_axis.scale(2.0).sub(b.x_axis), y_axis: a.y_axis.scale(2.0).sub(b.y_axis)
+        z_axis: a.z_axis.scale(2.0).sub(b.z_axis), translation: a.translation.scale(2.0).sub(b.translation)
+    }
+}
+
+/// Apunta cómo está la escena en el fotograma anterior (`lado` 0) o en el siguiente (1).
+priv fn escribe_postura(r: Render, e: Escena, lado: u64) needs { std.Unsafe } {
     let base = r.estable.subida.mapa
     let no = r.objetos.len()
-    let c = if e.camara.toma == ahora.toma { e.camara } else { ahora }
+    let c = e.camara
     let frente = c.mira.sub(c.ojo).normalize_or_zero()
     let (x, y) = ejes_de(c)
     let z = motor.nativo.Zona { base: base + lado * 64, uso: 0, tam: 64 }
@@ -140,12 +159,16 @@ priv fn apunta_movimiento(mut r: Render, e: Escena, hueco: u64, fuera: bool) nee
     d.push(no.to_u32())
     d.push(if fuera { 1u32 } else { r.estable.fases[hueco] })
     par(mut d, r.estable.mapas_paso[hueco])
+    // Mira las fotos para saber dónde está recortada una hoja. Al recuperar un crudo no se ha trazado nada y nadie las ha puesto aún.
+    r.g.vincula(r.banco)
     r.g.despacha(r.estable.movimiento, d, (r.a.ancho + 7) / 8, (r.a.alto + 7) / 8)
 }
 
-/// `c` es la cámara del fotograma que se guarda: su desenfoque dice lo anchos que son los contornos.
-priv fn pasa_estable(mut r: Render, huecos: [u64], h: u64, modo: u32, radio: u64, piso: f32, c: Camara) -> f32
+/// Hace una pasada para el fotograma del hueco `h`. El desenfoque de su cámara dice lo anchos que son los contornos. El de los
+/// vecinos lo lleva guardado cada uno en su hueco.
+priv fn pasa_estable(mut r: Render, huecos: [u64], h: u64, modo: u32, radio: u64, piso: f32) -> f32
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
+    let c = r.estable.camaras[h]
     let d: Vec<u32> = []
     par(mut d, r.planos.dir)
     for i in 0..2 * MAX_ESTABLE.to_u64() + 1 { par(mut d, if i < huecos.len() { huecos[i] } else { 0 }) }
@@ -193,7 +216,7 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
     }
     let t1 = std.perf.now_ns()
     let v = r.estable.revelados[yo % cuantos]
-    junta_huecos(mut r, yo, v, e.camara)?
+    junta_huecos(mut r, yo, v)?
     suma.limpieza += ms_desde(t1)
     (suma, v)
 }
@@ -202,51 +225,52 @@ needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Err
 priv fn limpia_hueco(mut r: Render, h: u64, n: u64, c: Camara, v: Revelado)
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
     let dir: [u64; 1] = [r.estable.huecos[h].dir]
+    r.estable.camaras[h] = c
     if r.estable.previos > 0 {
-        let _ = pasa_estable(mut r, dir, h, 2, 0, 0.0, c)?
+        let _ = pasa_estable(mut r, dir, h, 2, 0, 0.0)?
         if r.limpiador is .Some(l) { l.pasa_auxiliares()? }
-        let _ = pasa_estable(mut r, dir, h, 5, 0, 0.0, c)?
+        let _ = pasa_estable(mut r, dir, h, 5, 0, 0.0)?
         // Los que se hubieran juntado con lo que había aquí ya no valen
         for i in 0..r.estable.tiene.len() { if r.estable.tiene[i] == NADIE || (r.estable.tiene[i] <= n + r.estable.previos && n <= r.estable.tiene[i] + r.estable.previos) { r.estable.limpio[i] = false } }
         r.estable.limpio[h] = false
     } else {
         if r.limpiador is .Some(l) { l.pasa()? }
-        let _ = pasa_estable(mut r, dir, h, 0, 0, 0.0, c)?
+        let _ = pasa_estable(mut r, dir, h, 0, 0, 0.0)?
     }
     r.estable.tiene[h] = n
-    r.estable.tomas[h] = c.toma
     r.estable.revelados[h] = v
 }
 
-priv fn junta_huecos(mut r: Render, yo: u64, v: Revelado, c: Camara)
+/// Junta cada fotograma con sus vecinos. Solo usa lo guardado en los huecos: da igual cuál se haya trazado el último.
+priv fn junta_huecos(mut r: Render, yo: u64, v: Revelado)
 needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama } fails { motor.gpu.Error } {
     let tras = r.estable.radio - r.estable.previos
     if r.estable.previos > 0 {
         let cuantos = 2 * r.estable.radio + 1
         for k in (yo - std.num.min(yo, tras))..yo + tras + 1 {
             let h = k % cuantos
-            if r.estable.limpio[h] || r.estable.tomas[h] != r.estable.tomas[yo % cuantos] { continue }
+            if r.estable.limpio[h] || r.estable.camaras[h].toma != r.estable.camaras[yo % cuantos].toma { continue }
             let juntos = ventana(r, k, r.estable.previos)
-            let _ = pasa_estable(mut r, juntos, h, 3, r.estable.previos, 0.0, c)?
+            let _ = pasa_estable(mut r, juntos, h, 3, r.estable.previos, 0.0)?
             if r.limpiador is .Some(l) { l.pasa_luz()? }
             let dir: [u64; 1] = [r.estable.huecos[h].dir]
-            let _ = pasa_estable(mut r, dir, h, 4, 0, 0.0, c)?
+            let _ = pasa_estable(mut r, dir, h, 4, 0, 0.0)?
             r.estable.limpio[h] = true
         }
     }
     let dirs = ventana(r, yo, tras)
     let centro = yo % (2 * r.estable.radio + 1)
-    let _ = pasa_estable(mut r, dirs, centro, if r.estable.previos > 0 { 6 } else { 1 }, tras, 0.05 / std.f32.pow(2.0, v.exposicion), c)?
+    let _ = pasa_estable(mut r, dirs, centro, if r.estable.previos > 0 { 6 } else { 1 }, tras, 0.05 / std.f32.pow(2.0, v.exposicion))?
 }
 
 /// Los huecos de `yo` y de sus vecinos hasta `radio`, en orden. 0 donde no hay o es otra toma.
 priv fn ventana(r: Render, yo: u64, radio: u64) -> Vec<u64> {
     let cuantos = 2 * r.estable.radio + 1
-    let toma = r.estable.tomas[yo % cuantos]
+    let toma = r.estable.camaras[yo % cuantos].toma
     let dirs: Vec<u64> = []
     for i in 0..2 * radio + 1 {
         let k = yo + i
-        let vale = k >= radio && r.estable.tiene[(k - radio) % cuantos] == k - radio && r.estable.tomas[(k - radio) % cuantos] == toma
+        let vale = k >= radio && r.estable.tiene[(k - radio) % cuantos] == k - radio && r.estable.camaras[(k - radio) % cuantos].toma == toma
         dirs.push(if vale { r.estable.huecos[(k - radio) % cuantos].dir } else { 0u64 })
     }
     dirs
@@ -254,3 +278,26 @@ priv fn ventana(r: Render, yo: u64, radio: u64) -> Vec<u64> {
 
 /// Vecinos por lado que se juntan después de limpiar: lo que pide `Ajustes.estabiliza`.
 fn Render.vecinos(r: Render) -> u64 { if r.estable.radio > 0 { r.estable.radio - r.estable.previos } else { 0 } }
+
+test "al otro lado de un corte lo quieto no se mueve y lo demás sigue a su paso" {
+    let e = Escena.nueva()
+    let m = e.malla(motor.formas.caja(math.Vec3.ONE, 0.0, 1))
+    let quieta = e.objeto(m, 0, math.Transform.from_rotation_y(0.7).mul(math.Transform.from_scale(math.Vec3.splat(0.3))))
+    let anda = e.objeto(m, 0, math.Transform.from_translation(math.Vec3.new(1.0, 2.0, 3.0)))
+    e.objetos[anda].huesos = [math.Transform.IDENTITY]
+    e.objetos[anda].pesos_formas = [0.25]
+    let c = Camara { ojo: math.Vec3.new(0.1, 0.2, 5.3), mira: math.Vec3.new(0.3, 0.1, 0.7), fov: 31.0, lente: 0.02, foco: 3.0, toma: 4 }
+    e.camara = c
+    let aqui = postura_inicial(e)
+    refleja(mut e, aqui, c)
+    assert mismo_sitio(e.objetos[quieta].t, aqui.piezas[0].t) && mismo_sitio(e.objetos[anda].t, aqui.piezas[1].t) && camara_igual(e.camara, c)
+    // Un fotograma antes estaban aquí
+    e.objetos[anda].t = math.Transform.from_translation(math.Vec3.new(0.75, 2.0, 3.5))
+    e.objetos[anda].huesos = [math.Transform.from_translation(math.Vec3.new(0.0, -0.5, 0.0))]
+    e.objetos[anda].pesos_formas = [0.125]
+    e.camara = Camara { ojo: math.Vec3.new(0.1, 0.2, 5.8), lente: 0.015, toma: 4, ..c }
+    refleja(mut e, aqui, c)
+    assert mismo_eje(e.objetos[anda].t.translation, math.Vec3.new(1.25, 2.0, 2.5)) && mismo_eje(e.objetos[anda].huesos[0].translation, math.Vec3.new(0.0, 0.5, 0.0))
+    assert e.objetos[anda].pesos_formas[0] == 0.375 && mismo_sitio(e.objetos[quieta].t, aqui.piezas[0].t)
+    assert std.f32.abs(e.camara.ojo.z - 4.8) < 1.0e-5 && std.f32.abs(e.camara.lente - 0.025) < 1.0e-6 && e.camara.toma == 4
+}

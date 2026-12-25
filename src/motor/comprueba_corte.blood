@@ -1,0 +1,159 @@
+// Un corte no deja rastro: los últimos fotogramas de un plano y los primeros del siguiente salen igual exista o no el otro plano, y
+// también al volver a ellos.
+//   ./c.ps1 motor.comprueba_corte.main
+//   ./gpu.ps1 './salida/motor.comprueba_corte.exe [1|2] [carpeta]'      solo ese detalle; con carpeta, deja en ella las parejas de imágenes
+namespace motor.comprueba_corte
+
+fn v3(x: f32, y: f32, z: f32) -> math.Vec3 { math.Vec3.new(x, y, z) }
+
+/// El segundo plano empieza en este fotograma.
+priv const CORTE: u32 = 12
+priv const VECINOS: u32 = 3
+
+@derive(Copy)
+priv struct Plano { fov: f32 = 34.0, lente: f32 = 0.0, foco: f32 = 3.2, aparte: f32 = 0.0, lado: f32 = 0.0 }
+
+/// Qué se ve a cada lado del corte. En `Uno` y `Dos` ese plano ocupa toda la película, aunque la toma cambie donde siempre: así el
+/// estabilizador tiene los mismos vecinos y lo único que falta es el otro plano.
+priv enum Hay { Los2, Uno, Dos }
+
+priv fn escena(con_pelo: bool) -> motor.Escena {
+    let e = motor.Escena.nueva()
+    let _ = e.objeto(e.malla(motor.formas.suelo(40.0, 40.0)), e.material(motor.Material { base: v3(0.35, 0.33, 0.3), rugosidad: 0.8 }), math.Transform.IDENTITY)
+    let bola = e.malla(motor.formas.esfera(48, 24))
+    // Una fila de bolas que se aleja: unas nítidas y otras borrosas
+    for i in 0u32..9 {
+        let color = if i % 3 == 0 { v3(0.85, 0.15, 0.08) } else if i % 3 == 1 { v3(0.9, 0.85, 0.7) } else { v3(0.05, 0.12, 0.3) }
+        let _ = e.objeto(bola, e.material(motor.Material { base: color, rugosidad: 0.5 }), math.Transform.IDENTITY)
+    }
+    if con_pelo {
+        let pelo = motor.Malla.vacia()
+        for i in 0..5000u32 {
+            let x = (i % 100).to_f32() * 0.012 - 0.6
+            let z = (i / 100).to_f32() * 0.01
+            let _ = pelo.hebra([v3(x, 0.0, z), v3(x + 0.02, 0.3, z), v3(x + 0.08, 0.6, z + 0.03)], 0.0016, 0.0009)
+        }
+        let _ = e.objeto(e.malla(move pelo), e.material(motor.Material { pelo: .Some(motor.Pelo {}) }), math.Transform.IDENTITY)
+    }
+    e.cielo = motor.Cielo { cenit: v3(0.3, 0.45, 0.8), horizonte: v3(0.9, 0.8, 0.7), suelo: v3(0.2, 0.2, 0.2) }
+    e.revelado = motor.Revelado { resplandor: 0.0, vineta: 0.0, grano: 0.0 }
+    e
+}
+
+priv fn mueve(s: f32, mut e: motor.Escena, a: Plano, b: Plano, hay: Hay) {
+    let n = s * 24.0
+    let toma = if n < CORTE.to_f32() { 1u32 } else { 2 }
+    let p = match hay { .Los2 => if toma == 1 { a } else { b }, .Uno => a, .Dos => b }
+    let x = 0.012 * n
+    e.camara = motor.Camara { ojo: v3(x + p.lado, 0.9, 3.4), mira: v3(x, 0.35, 0.0), fov: p.fov, lente: p.lente, foco: p.foco, toma }
+    for i in 0u32..9 {
+        let q = i.to_f32()
+        let sitio = v3(-1.1 + 0.3 * q + p.aparte * (if i % 2 == 0 { 1.0 } else { -1.0 }), 0.28, 1.2 - 0.9 * q)
+        e.objetos[1 + i.to_u64()].t = math.Transform.from_translation(sitio).mul(math.Transform.from_scale(math.Vec3.splat(0.28)))
+    }
+    if e.objetos.len() > 10 { e.objetos[10].t = math.Transform.from_translation(v3(0.3 + p.aparte, 0.0, 1.0)) }
+}
+
+priv fn di(bien: bool, que: str) -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("${if bien { "bien" } else { "MAL" }} $que\n")?
+    if bien { 0 } else { 1 }
+}
+
+/// Píxeles de cada cien que cambian algo y que cambian más de cuatro niveles, y el mayor cambio.
+priv fn aparta(a: [u8], b: [u8]) -> (f32, f32, u32) {
+    let algo: u32 = 0
+    let mucho: u32 = 0
+    let mayor: u32 = 0
+    let canales = a.len() / 4 * 4
+    let i: u64 = 0
+    while i < canales {
+        let d: u32 = 0
+        for k in 0u64..3 { d = std.num.max(d, (std.num.max(a[i + k], b[i + k]) - std.num.min(a[i + k], b[i + k])).to_u32()) }
+        if d > 0 { algo += 1 }
+        if d > 4 { mucho += 1 }
+        mayor = std.num.max(mayor, d)
+        i += 4
+    }
+    let total = (canales / 4).to_f32()
+    (100.0 * algo.to_f32() / total, 100.0 * mucho.to_f32() / total, mayor)
+}
+
+priv fn prueba(spv: motor.Shaders, nombre: str, a: Plano, b: Plano, detalle: u32, carpeta: str, obturador: f32 = 0.5) -> u8
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error, image.Error } {
+    let e = escena(detalle > 1)
+    let aj = motor.Ajustes { ancho: 480, alto: 200, detalle, trozos: if detalle > 1 { 6 } else { 8 }, muestras: if detalle > 1 { 1 } else { 2 }, rebotes: 3, obturador, estabiliza: VECINOS, semilla_fija: false, validar: true }
+    mueve(0.0, mut e, a, b, .Los2)
+    let r = motor.Render.nuevo(aj, e, spv)?
+    defer r.cierra()
+    let mal: u8 = 0
+    let desde = CORTE - VECINOS
+    let con: Vec<Vec<u8>> = []
+    for n in desde..CORTE + VECINOS {
+        let _ = r.fotograma(mut e, n, { s, mut x => mueve(s, mut x, a, b, .Los2) })?
+        con.push(r.imagen.clone())
+        if carpeta.len() > 0 { std.sys.Fs.write("$carpeta/$nombre-$detalle-$n-con.png", r.png()?)? }
+    }
+    // Volver atrás con todo ya trazado no puede cambiar nada
+    let _ = r.fotograma(mut e, CORTE - 1, { s, mut x => mueve(s, mut x, a, b, .Los2) })?
+    let (algo, _, mayor) = aparta(r.imagen.view_of(), con[(VECINOS - 1).to_u64()].view_of())
+    mal += di(mayor == 0, "$nombre, detalle $detalle: repetir el último del plano, cambia el $algo % de los píxeles y $mayor niveles como mucho")?
+    for (lado, primero) in [(0u32, desde), (1, CORTE)] {
+        r.calidad(aj.trozos, aj.muestras, aj.cristal, VECINOS)
+        for n in primero..primero + VECINOS {
+            let _ = r.fotograma(mut e, n, { s, mut x => mueve(s, mut x, a, b, if lado == 0 { .Uno } else { .Dos }) })?
+            if carpeta.len() > 0 { std.sys.Fs.write("$carpeta/$nombre-$detalle-$n-sin.png", r.png()?)? }
+            let (algo, mucho, mayor) = aparta(r.imagen.view_of(), con[(n - desde).to_u64()].view_of())
+            let donde = if lado == 0 { "a ${CORTE - n} del corte" } else { "${n - CORTE + 1}º tras el corte" }
+            mal += di(mayor == 0, "$nombre, detalle $detalle, $donde: el otro plano cambia el $algo % de los píxeles, el $mucho % más de 4 niveles, $mayor como mucho")?
+        }
+    }
+    if nombre == "enfoque" {
+        // En una sesión: se va a otro sitio y, al volver, todo sale de lo que quedó guardado sin limpiar
+        r.guarda_crudos(20)?
+        r.calidad(aj.trozos, aj.muestras, aj.cristal, VECINOS)
+        let _ = r.fotograma(mut e, CORTE - 1, { s, mut x => mueve(s, mut x, a, b, .Los2) })?
+        let antes = r.imagen.clone()
+        let _ = r.fotograma(mut e, CORTE + 8, { s, mut x => mueve(s, mut x, a, b, .Los2) })?
+        let c = r.cuenta
+        let _ = r.fotograma(mut e, CORTE - 1, { s, mut x => mueve(s, mut x, a, b, .Los2) })?
+        let (algo, _, mayor) = aparta(r.imagen.view_of(), antes.view_of())
+        let (sacados, nuevos) = (r.cuenta.rescatados - c.rescatados, r.cuenta.enteros - c.enteros)
+        mal += di(mayor == 0 && nuevos == 0 && sacados > 0, "$nombre, detalle $detalle: volver a él en una sesión, con $sacados recuperados y $nuevos trazados, cambia el $algo % de los píxeles y $mayor niveles como mucho")?
+    }
+    mal
+}
+
+priv fn pruebas(solo: u32, carpeta: str) -> u8
+needs { std.Unsafe, motor.nativo.Win, motor.nativo.Llama, std.sys.Stdio, std.sys.Fs, std.sys.Env, std.tasks.Tasks } fails { std.sys.IoError, motor.gpu.Error, image.Error } {
+    let spv = motor.Shaders.lee("shaders")?
+    if carpeta.len() > 0 { std.sys.Fs.make_dir_all(carpeta)? }
+    let normal = Plano { lente: 0.03 }
+    let mal: u8 = 0
+    for detalle in 1u32..3 {
+        if solo != 0 && solo != detalle { continue }
+        mal += prueba(spv, "apertura", normal, Plano { lente: 0.0, ..normal }, detalle, carpeta)?
+        mal += prueba(spv, "enfoque", normal, Plano { foco: 7.0, ..normal }, detalle, carpeta)?
+        mal += prueba(spv, "focal", normal, Plano { fov: 12.0, ..normal }, detalle, carpeta)?
+        mal += prueba(spv, "decorado", normal, Plano { aparte: 0.4, ..normal }, detalle, carpeta)?
+        // Abierto del todo, el obturador se cierra justo donde empieza el otro plano
+        mal += prueba(spv, "obturador", normal, Plano { lado: 1.5, ..normal }, detalle, carpeta, 1.0)?
+    }
+    mal
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio, std.sys.Fs, std.sys.Env } fails { std.sys.IoError, image.Error } {
+    let args = std.os.args()
+    let solo = if args.len() > 0 { std.num.parse_u32(args[0]) ?? 0 } else { 0 }
+    let carpeta = if args.len() > 1 { args[1].clone() } else { "" }
+    provide { std.Unsafe, std.tasks.PoolTasks } {
+        provide { motor.nativo.Win, motor.nativo.Llama } {
+            pruebas(solo, carpeta) catch {
+                motor.gpu.Error { donde, codigo } => {
+                    std.sys.Stdio.eprintln("$donde ($codigo)")
+                    99
+                }
+                _ => ?
+            }
+        }
+    }
+}

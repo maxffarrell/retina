@@ -11,6 +11,7 @@ $todas = [ordered]@{
   alfa = './salida/motor.comprueba_alfa.exe'
   luces = './salida/motor.comprueba_luces.exe'
   estable = './salida/motor.comprueba_estable.exe'
+  corte = './salida/motor.comprueba_corte.exe'
   reflejos = './salida/motor.comprueba_reflejos.exe validar'
   pelo = './salida/motor.comprueba_pelo.exe'
   reparto = './salida/motor.comprueba_reparto.exe'

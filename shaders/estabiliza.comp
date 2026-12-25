@@ -14,7 +14,8 @@
 #include "estable.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 const int MAX_RADIO = 4, MAX = 2 * MAX_RADIO + 1;
-// Lente en píxeles a un metro, enfoque en inversos de metro y tramo en partes de fotograma por instante.
+// Lente en píxeles a un metro y enfoque en inversos de metro, los del fotograma que se guarda o se junta. Los de un vecino van en su
+// hueco. Tramo, en partes de fotograma por instante.
 layout(push_constant, scalar) uniform P { uint64_t planos; uint64_t hueco[2 * MAX_RADIO + 1]; uvec2 res; uint modo; int radio; float piso, lente, enfoque, tramo; uint trozos, fases; uint64_t mapa; } pc;
 float tramo_paso;
 uint trozos_paso, fases_paso;
@@ -44,6 +45,9 @@ vec3 lee_col(uint64_t h, uint j) { return pc.modo >= 2u && ((pasos(h).d[j].sitio
 uint64_t cruda(uint64_t h) { return h + 28ul * N(); }
 uint64_t normal(uint64_t h) { return h + 32ul * N(); }
 uint64_t propio(uint64_t h) { return h + 36ul * N(); }   // su color sin limpiar
+uint64_t al_final(uint64_t h) { return h + (pc.modo >= 2u ? 40ul : 28ul) * N(); }   // la lente y el enfoque con que se vio
+void guarda_lente(uint64_t h, uint k) { if (k == 0u) { Palabras(al_final(h)).d[0] = floatBitsToUint(pc.lente); Palabras(al_final(h)).d[1] = floatBitsToUint(pc.enfoque); } }
+vec2 lente_de(uint64_t h) { return vec2(uintBitsToFloat(Palabras(al_final(h)).d[0]), uintBitsToFloat(Palabras(al_final(h)).d[1])); }
 uint emp_n(vec3 n) { uvec3 q = uvec3(clamp(n * .5 + .5, 0., 1.) * 1023. + .5); return q.x | (q.y << 10u) | (q.z << 20u); }
 vec3 des_n(uint u) { return vec3(u & 1023u, (u >> 10u) & 1023u, (u >> 20u) & 1023u) * (2. / 1023.) - 1.; }
 float lee_giro(uint g, int lado) { return float((g >> (uint(lado) * 8u)) & 255u) * (.5 / 255.); }
@@ -164,20 +168,22 @@ float mediana(float t[MAX], int n) {
 const float BORROSO = 2.5;   // píxeles de radio a partir de los que algo cuenta como desenfocado
 const float CERCA = 3.5;     // hasta aquí se mira más fino, para no pasar por alto las hebras
 struct Mezcla { vec2 antes, despues; float reparto, nitido; bool pelo; };
-float circulo(uint sitio) { return pc.lente * abs(pc.enfoque - 1. / max(profundidad_de(sitio), 1e-3)); }
+float circulo_con(vec2 lente, uint sitio) { return lente.x * abs(lente.y - 1. / max(profundidad_de(sitio), 1e-3)); }
+float circulo(uint sitio) { return circulo_con(vec2(pc.lente, pc.enfoque), sitio); }
 
-// Lo que se mezcla en `x`: cada punto de alrededor cuenta si su círculo llega hasta aquí, y menos cuanto más se reparte.
-Mezcla mezcla(uint64_t h, vec2 x) {
+// Lo que se mezcla en `x`: cada punto de alrededor cuenta si su círculo llega hasta aquí, y menos cuanto más se reparte. `lente` es la
+// del fotograma del hueco: el enfoque puede cambiar de uno a otro.
+Mezcla mezcla(uint64_t h, vec2 lente, vec2 x) {
   ivec2 e = ivec2(floor(x)); float R = 0.;
   for (int i = 0; i < 12; i++) {
     float g = 2.39996 * float(i); ivec2 v = clamp(e + ivec2(round(sqrt(float(i) / 11.) * 24. * vec2(cos(g), sin(g)))), ivec2(0), ivec2(pc.res) - 1);
-    R = max(R, circulo(pasos(h).d[v.y * int(pc.res.x) + v.x].sitio));
+    R = max(R, circulo_con(lente, pasos(h).d[v.y * int(pc.res.x) + v.x].sitio));
   }
   R = clamp(R, CERCA, 32.); vec4 suma = vec4(0.), cuadrado = vec4(0.); float peso = 0., tira = 0., nitido = 0.; bool pelo = false;
   for (int i = 0; i < 48; i++) {
     bool dentro = i < 14; float g = 2.39996 * float(i), l = dentro ? sqrt((float(i) + .1) / 14.) * CERCA : sqrt(mix(CERCA * CERCA, R * R, (float(i) - 13.5) / 34.));
     ivec2 v = e + ivec2(round(l * vec2(cos(g), sin(g)))); if (any(lessThan(v, ivec2(0))) || any(greaterThanEqual(v, ivec2(pc.res)))) continue;
-    Paso p = pasos(h).d[v.y * int(pc.res.x) + v.x]; float r = circulo(p.sitio); if (length(vec2(v - e)) > r + .5) continue;
+    Paso p = pasos(h).d[v.y * int(pc.res.x) + v.x]; float r = circulo_con(lente, p.sitio); if (length(vec2(v - e)) > r + .5) continue;
     vec4 m = vec4(unpackHalf2x16(p.antes), unpackHalf2x16(p.despues)); if (any(greaterThan(abs(m), vec4(2e4)))) continue;
     // cada muestra vale por el trozo de imagen que representa, repartido en su círculo
     float w = (dentro ? CERCA * CERCA / 14. : (R * R - CERCA * CERCA) / 34.) / max(r * r, .3), q = w / max(r * r, 1.);
@@ -303,7 +309,7 @@ void main() {
   if (pc.modo == 0u) {
     uint64_t h = pc.hueco[0]; vec3 a = ((pasos(h).d[k].sitio >> 16) & BRILLA) != 0u ? vec3(1.) : clamp(A.d[k], 0., 4.);
     uint ca = emp(a); Palabras(color(h)).d[k] = ca; Palabras(luz(h)).d[k] = emp(D.d[k] / (des(ca) + FONDO));   // se divide por el color ya redondeado: al multiplicar después, su error se va
-    guarda_desliza(h, k, ivec2(px));
+    guarda_desliza(h, k, ivec2(px)); guarda_lente(h, k);
     return;
   }
   if (pc.modo == 2u) {
@@ -312,7 +318,7 @@ void main() {
   }
   if (pc.modo == 5u) {
     uint64_t h = pc.hueco[0]; Palabras(color(h)).d[k] = emp(clamp(A.d[k], 0., 4.)); Palabras(normal(h)).d[k] = emp_n(Vec3s(pc.planos + 2ul * plano).d[k]);
-    guarda_desliza(h, k, ivec2(px));
+    guarda_desliza(h, k, ivec2(px)); guarda_lente(h, k);
     return;
   }
   if (pc.modo == 3u) {
@@ -337,7 +343,7 @@ void main() {
     movil = smoothstep(.015, .18, max(viaje, 64. * giro));
   }
   Mezcla aqui; bool pelo = false, borroso = false;
-  if (CON_PELO) { aqui = mezcla(yo, vec2(px) + .5); pelo = quien == PELO; borroso = aqui.nitido < .1 || (aqui.pelo && d0 > 0.); }   // el color de una hebra más fina que un píxel tiene tanto ruido como su luz: se juntan los dos
+  if (CON_PELO) { aqui = mezcla(yo, vec2(pc.lente, pc.enfoque), vec2(px) + .5); pelo = quien == PELO; borroso = aqui.nitido < .1 || (aqui.pelo && d0 > 0.); }   // el color de una hebra más fina que un píxel tiene tanto ruido como su luz: se juntan los dos
   // Aquí la luz no se puede separar del color: cada fotograma los mezcla a su manera, y junto a una lámpara saldría luz de donde no la hay
   bool borde = false; ivec2 guia = ivec2(px), detras = guia; vec3 menor = vec3(1e9), mayor = vec3(-1e9); float brillo[9], suelta = 1.;
   if (!EXACTO && !borroso && !pelo && d0 > 0. && d0 < 4.) guia = delante(yo, guia, detras, borde);
@@ -361,7 +367,7 @@ void main() {
     for (int i = 1; borroso && i <= pc.radio; i++) {
       x += lado == 0 ? z.antes : z.despues; h = pc.hueco[pc.radio + (lado == 0 ? -i : i)];
       if (h == 0ul || any(lessThan(x, vec2(0.))) || any(greaterThanEqual(x, vec2(pc.res)))) break;
-      z = mezcla(h, x);
+      z = mezcla(h, lente_de(h), x);
       if (z.nitido >= .1 && z.nitido > aqui.nitido + .4) {   // ahí se ha puesto delante algo enfocado
         corte_por_pelo = corte_por_pelo || (!aqui.pelo && z.pelo);
         break;
