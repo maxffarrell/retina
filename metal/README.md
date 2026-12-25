@@ -113,6 +113,18 @@ The two runs trace five consecutive frames around each of seven shot centers at 
 
 Each run records logs, wall time per five-frame strip, shared source and settings, and PNG checksums in the output directory. The comparison rejects differing settings, mismatched sources and modified images. It reports mean absolute RGB error and the 99.9th percentile at the center, mean and worst frame-average errors over the strip, and each renderer's flicker using the second difference from `benchmark/feria.py`. Units are 8-bit display values. Different GPUs and process lifetimes make the wall times unsuitable for a backend speed ratio. These metrics have no built-in pass threshold.
 
+### Linear reference and raw frames
+
+The cross-check uses the project scene in `motor.comprueba_guardado`. It has animated bones, an alpha cutout, camera motion and an emitter. It renders frame 5 at 259 × 109 with three shutter steps, two samples each and no denoising. After the exporter tests, run the first command with Vulkan and the compiled shaders. Copy the new output directory to the Mac for the last command. The middle command only needs the exporter and the reference files.
+
+```sh
+python3 metal/prueba_cruce.py vulkan salida/cruce-vulkan
+python3 metal/prueba_cruce.py verifica salida/cruce-vulkan
+python3 metal/prueba_cruce.py metal salida/cruce-vulkan
+```
+
+The Vulkan run saves the native PFM, PNG and two CNDL files. Verification requires both extracted linear images to match the original PFM byte for byte. The Metal run generates its own snapshots from the same scene, checks that geometry reuse preserves every output bit and reports the linear error against Vulkan. It builds the test entry point in a temporary copy of the Blood package.
+
 ## Boundaries
 
 - Only the Metal build copy binds the acceleration structure explicitly, declares curve query support and specializes direct or array sampling. A bit test replaces an equivalent GLSL specialization expression that some glslang versions miscompile. Original GLSL remains the source of the sampling, skinning, lighting and image processing code.
