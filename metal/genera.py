@@ -86,6 +86,8 @@ def genera(fuente, destino, blender=False, fotos=False):
         if etiqueta not in codigo:
             raise ValueError(f"{nombre}: ha cambiado la firma de las consultas")
         codigo = codigo.replace(etiqueta, "raytracing::triangle_data, raytracing::curve_data>")
+    # El SDK de Apple también define el tipo metal::rgb9e5.
+    codigo = re.sub(r"\brgb9e5\(", "retina_rgb9e5(", codigo)
     comprueba(nombre, codigo)
     # SPIRV-Cross representa la cola de longitud variable como un vector
     # de un elemento. El compilador de Apple comprueba así también el paso
