@@ -66,6 +66,29 @@ def prueba_geometria(carpeta, gpu):
         raise ValueError(f"Reutilización de geometría incorrecta: {r.stderr!r}")
 
 
+def prueba_losas(carpeta):
+    # Dos trozos de diez losas: lote completo, cola parcial y última fila.
+    archivo = carpeta / "losas.rtm"
+    datos = escena()
+    struct.pack_into("<II", datos, 64 + 128, 320, 256)
+    struct.pack_into("<I", datos, 64 + 140, 30)
+    archivo.write_bytes(datos)
+    resultados = []
+    for modo, esperado in (("0", 20), ("1", 4)):
+        pfm = carpeta / f"losas-{modo}.pfm"
+        png = carpeta / f"losas-{modo}.png"
+        planos = carpeta / f"losas-planos-{modo}"
+        r = subprocess.run([carpeta / "retina-metal", archivo, pfm, carpeta, png], check=True,
+                           env=dict(os.environ, METAL_AGRUPAR_LOSAS=modo, METAL_ENVIOS="1",
+                                    METAL_PLANOS=str(planos)),
+                           stderr=subprocess.PIPE)
+        if f"Envíos del trazador: {esperado}\n".encode() not in r.stderr:
+            raise ValueError(f"Cantidad de envíos incorrecta: {r.stderr!r}")
+        resultados.append((pfm.read_bytes(), png.read_bytes(), Path(str(planos)+".0").read_bytes()))
+    if resultados[0] != resultados[1]:
+        raise ValueError("Agrupar losas cambió el PFM, el PNG o los planos")
+
+
 def comprueba(pfm):
     cab = b"PF\n32 24\n-1.0\n"
     if not pfm.startswith(cab):
@@ -114,4 +137,5 @@ if __name__ == "__main__":
                     esperado[i:i+12] = bytes(12)
         if real != esperado:
             raise ValueError("El recorte trazado no coincide con la imagen entera")
+        prueba_losas(carpeta)
         print("ok   Metal")

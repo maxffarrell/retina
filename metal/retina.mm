@@ -367,7 +367,12 @@ void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada,
     NSUInteger alto = std::min<NSUInteger>(8, programa.maxTotalThreadsPerThreadgroup / ancho);
     auto grupo = MTLSizeMake(ancho, alto, 1);
     const bool reutiliza = !std::getenv("METAL_REUTILIZAR") || ajuste("METAL_REUTILIZAR", 1);
-    size_t repetidas = 0, conjuntos = 0;
+    // Sólo se agrupan losas sin colas adaptativas ni aprendizaje compartido.
+    // Mantener los límites de losa conserva la forma de los grupos y las semillas.
+    // El lote termina antes de reescribir Toma o iniciar otra fase.
+    const bool agrupa = !std::getenv("METAL_AGRUPAR_LOSAS") || ajuste("METAL_AGRUPAR_LOSAS", 1);
+    const size_t por_envio = agrupa && m.rondas == 1 && !guia && !ruleta && !cache ? 8 : 1;
+    size_t repetidas = 0, conjuntos = 0, envios_trazador = 0;
     double gpu_ms = 0;
     for (uint32_t envio = 0; envio < e.trozos*e.turnos(); ++envio) @autoreleasepool {
 
@@ -414,6 +419,15 @@ void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada,
             const auto d = z.hilos(ronda);
             const size_t w = d.ancho, h = d.alto;
             p.desde[0] = d.x;
+            Orden lote = nil;
+            size_t losas = 0;
+            auto termina_lote = [&] {
+                if (!lote) return;
+                gpu_ms += ejecuta(lote);
+                ++envios_trazador;
+                lote = nil;
+                losas = 0;
+            };
             for (size_t y = 0; y < h; y += m.filas) @autoreleasepool {
                 p.desde[1] = d.y + uint32_t(y);
                 for (uint32_t r = 0; r < m.rondas; ++r) {
@@ -427,8 +441,8 @@ void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada,
                     }
                     p.cola_in = mapa ? mapa.gpuAddress : anterior.gpuAddress;
                     p.cola_out = nueva.gpuAddress;
-                    Orden orden = [cola commandBuffer];
-                    auto cod = [orden computeCommandEncoder];
+                    if (!lote) lote = [cola commandBuffer];
+                    auto cod = [lote computeCommandEncoder];
                     if (!cod) falla("No se pudo abrir el codificador del trazador");
                     [cod setComputePipelineState:programa];
                     [cod setBytes:&p length:sizeof p atIndex:0];
@@ -449,9 +463,11 @@ void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada,
                             threadsPerThreadgroup:grupo];
                     }
                     [cod endEncoding];
-                    gpu_ms += ejecuta(orden);
+                    // El siguiente despacho adaptativo consulta la cola desde CPU.
+                    if (++losas == por_envio) termina_lote();
                 }
             }
+            termina_lote();
             if ((envio+1) % e.turnos()) continue;
             if (trozo + 1 == m.trozos) continue;
             if (pa) gpu_ms += actualiza(cola, pa, planos, {p.toma, z.x, z.y, z.ancho, z.alto},
@@ -484,6 +500,8 @@ void traza(id<MTLCommandQueue> cola, NSString* ruta, const std::string& entrada,
     std::fprintf(stderr, "%s %ux%u %u x %u muestras | BLAS/TLAS inicial %.3f ms | exposición %.3f ms (GPU %.3f ms)\n",
                  gpu.name.UTF8String, e.ancho, e.alto, e.trozos, e.muestras*e.partes,
                  Ms(t1 - t0).count(), Ms(t2 - t1).count(), gpu_ms);
+    if (std::getenv("METAL_ENVIOS"))
+        std::fprintf(stderr, "Envíos del trazador: %zu\n", envios_trazador);
     if (e.paso > 1)
         std::fprintf(stderr, "Estructuras reutilizadas | BLAS %zu | TLAS %zu\n", repetidas, conjuntos);
 }

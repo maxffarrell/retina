@@ -13,7 +13,7 @@ brew install glslang spirv-tools spirv-cross
 bash metal/compila.sh
 ```
 
-The script generates MSL in `salida/metal`, builds the host and 19 runtime libraries, then renders a fixed triangle twice. It checks the emitted light, sky, vertical orientation, finite values, PNG signature and byte-for-byte repeatability of the linear PFM. The off-center samples distinguish a transformed triangle from a miss. The test uses no external assets.
+The script generates MSL in `salida/metal`, builds the host and 19 runtime libraries, then renders a fixed triangle twice. It checks the emitted light, sky, vertical orientation, finite values, PNG signature and byte-for-byte repeatability of the linear PFM. The off-center samples distinguish a transformed triangle from a miss. It also compares the three linear planes, PFM and PNG byte for byte between batched and one-tile submissions. The test uses no external assets.
 
 To build the scene exporter, put Blood 0.0.23 on PATH. It uses the repository lockfile. The script compiles a temporary copy of the package with the POSIX memory functions enabled on macOS. It adds entry points for private film setup only in that copy.
 
@@ -24,7 +24,7 @@ python3 metal/imagen.py ventana salida/ventana --ancho 256 --muestras 8
 python3 metal/imagen.py feria salida/feria --fotograma 128 --ancho 512 --muestras 4 --trozos 4
 ```
 
-`imagen.py` accepts the thirteen names from `cortos.ruidos`, `feria`, `vela` or a local GLB. A GLB uses its camera when present. Output is a bottom-up, linear RGB PFM at tracing resolution plus a graded sRGB PNG at output resolution. The PNG runs Retina's bloom, AgX, vignette, grain and downsampling passes. Use `--repeticiones 3` to repeat the Metal run on identical inputs. The host reuses identical mesh geometry between shutter steps after skinning. If the instances and their transforms are unchanged as well, it also reuses the top-level structure. The host reports initial acceleration build time, exposure wall time and GPU dispatch time in milliseconds. Exposure includes later pose loads and rebuilds. Timings exclude export, grading and image writing.
+`imagen.py` accepts the thirteen names from `cortos.ruidos`, `feria`, `vela` or a local GLB. A GLB uses its camera when present. Output is a bottom-up, linear RGB PFM at tracing resolution plus a graded sRGB PNG at output resolution. The PNG runs Retina's bloom, AgX, vignette, grain and downsampling passes. Use `--repeticiones 3` to repeat the Metal run on identical inputs. The host reuses identical mesh geometry between shutter steps after skinning. If the instances and their transforms are unchanged as well, it also reuses the top-level structure. The host reports initial acceleration build time, exposure wall time and GPU dispatch time in milliseconds. Exposure includes later pose loads and rebuilds. Timings exclude export, grading and image writing. When tiles do not use adaptive queues or shared learning/cache, the host submits up to eight tile encoders together without changing per-tile work. Adaptive and feedback phases retain their synchronization.
 
 Each shutter step normally gets a separate scene snapshot, with new transforms, materials, lights and posed vertices. The renderer retains accumulation and sampling tables between steps. Temporary disk use scales with scene size times step count. Use `--fija` to reuse the center pose and its acceleration structures for all steps. The camera can still move inside the shutter.
 
@@ -59,6 +59,7 @@ The [live session](SESSION.md) supports the existing Node client and JSON protoc
 | METAL_GUIA, METAL_RULETA | Set to 1 for guiding or learned roulette with at least four steps |
 | METAL_CACHE | Light cache cell size in pixels, for example 16. Requires at least two steps. Zero disables it |
 | METAL_REUTILIZAR | Set to 0 to rebuild all acceleration structures at each pose |
+| METAL_AGRUPAR_LOSAS, METAL_ENVIOS | Set the former to 0 for one tracer submission per tile (diagnostic baseline); set the latter to print the tracer submission count |
 | METAL_TOPE, METAL_FALLO, METAL_ANCHO_FILTRO | Bounced light limit, adaptive error target and pixel filter width. Defaults are 100, 0.03 and 1.5 |
 | METAL_CAUSTICAS | Photons per step for solid glass, up to 4194240 |
 | METAL_EXACTO | Set to 1 for Retina's exact tracing mode. With cleaning enabled and roulette disabled, this also runs both isolated highlight passes before denoising |
